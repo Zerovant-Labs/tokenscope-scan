@@ -1,0 +1,637 @@
+//! Scan a deployed Solana program by its ID.
+//!
+//! Pipeline: [`id::parse_input`] (address or explorer link) -> find the account on the hinted or
+//! each public cluster -> [`classify::classify`] -> fetch the bytecode (upgradeable ProgramData,
+//! loader v1/v2, loader v4) -> static profile (size, hash, sBPF version, which token programs the
+//! bytecode references, upgrade authority) -> on-chain Anchor IDL -> load the bytecode into the
+//! Mollusk SVM. Every step reports what it saw; nothing is guessed.
+
+pub mod autoscan;
+pub mod classify;
+pub mod id;
+pub mod idl;
+pub mod rpc;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    classify::{AccountKind, ProgramDataInfo},
+    id::{Cluster, IdError},
+    idl::IdlSummary,
+    rpc::{AccountSource, RpcAccount},
+};
+
+/// Overall outcome of a scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanStatus {
+    /// A program was found and profiled.
+    Program,
+    /// The input is not an address.
+    InvalidInput,
+    /// The address exists nowhere the scanner looked.
+    NotFound,
+    /// The address exists but is not a program (mint, wallet, ProgramData, ...).
+    NotAProgram,
+    /// A builtin program: nothing to load into the SVM.
+    Builtin,
+    /// The clusters could not be queried.
+    RpcError,
+}
+
+/// Where the address was seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Presence {
+    /// Cluster.
+    pub cluster: Cluster,
+    /// What the account is there.
+    pub kind: AccountKind,
+}
+
+/// Static facts about a program's bytecode and upgrade state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramProfile {
+    /// Owning loader (base58).
+    pub loader: String,
+    /// ProgramData address for upgradeable programs.
+    pub programdata: Option<String>,
+    /// Slot of the last deployment, when the loader records it.
+    pub deploy_slot: Option<u64>,
+    /// Whether the code can still be changed.
+    pub upgradeable: bool,
+    /// Who can change it.
+    pub upgrade_authority: Option<String>,
+    /// Bytecode size (trailing zero padding removed).
+    pub elf_size: usize,
+    /// SHA-256 of the bytecode without trailing zero padding (as `solana-verify` hashes it).
+    pub elf_sha256: String,
+    /// `e_flags` of the ELF header (sBPF version).
+    pub sbpf_version: Option<u32>,
+    /// The bytecode embeds the Token-2022 program ID.
+    pub references_token_2022: bool,
+    /// The bytecode embeds the SPL Token program ID.
+    pub references_spl_token: bool,
+    /// The bytecode embeds the Associated Token Account program ID.
+    pub references_associated_token: bool,
+    /// The bytecode contains Anchor's error strings.
+    pub anchor_framework: bool,
+    /// The bytecode loaded and verified in the Mollusk SVM.
+    pub loads_in_svm: bool,
+    /// Why it did not load, if it did not.
+    pub load_error: Option<String>,
+}
+
+/// Everything a scan found.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanReport {
+    /// What was pasted.
+    pub input: String,
+    /// Outcome.
+    pub status: ScanStatus,
+    /// One-line human summary.
+    pub summary: String,
+    /// Canonical address, when the input was one.
+    pub address: Option<String>,
+    /// Cluster hint taken from the input.
+    pub cluster_hint: Option<Cluster>,
+    /// Cluster the program was scanned on.
+    pub cluster: Option<Cluster>,
+    /// Every cluster where the address was seen.
+    pub found_on: Vec<Presence>,
+    /// Name of a well-known address.
+    pub known_name: Option<String>,
+    /// Input error, for [`ScanStatus::InvalidInput`].
+    pub input_error: Option<IdError>,
+    /// Program profile.
+    pub program: Option<ProgramProfile>,
+    /// Published Anchor IDL, if any.
+    pub idl: Option<IdlSummary>,
+    /// Why no IDL is shown (none published, undecodable, ...).
+    pub idl_note: Option<String>,
+    /// Plain-language observations.
+    pub notes: Vec<String>,
+    /// Automatic Token-2022 checks, when the IDL allows them.
+    pub autoscan: Option<autoscan::AutoscanReport>,
+    /// RPC errors met while resolving.
+    pub rpc_errors: Vec<String>,
+}
+
+impl ScanReport {
+    fn new(input: &str) -> Self {
+        Self {
+            input: input.to_string(),
+            status: ScanStatus::NotFound,
+            summary: String::new(),
+            address: None,
+            cluster_hint: None,
+            cluster: None,
+            found_on: Vec::new(),
+            known_name: None,
+            input_error: None,
+            program: None,
+            idl: None,
+            idl_note: None,
+            notes: Vec::new(),
+            autoscan: None,
+            rpc_errors: Vec::new(),
+        }
+    }
+}
+
+/// Scan options.
+#[derive(Debug, Clone, Default)]
+pub struct ScanOptions {
+    /// Search only this cluster (overrides a hint from the input).
+    pub cluster: Option<Cluster>,
+    /// Skip loading into the SVM and the automatic checks.
+    pub profile_only: bool,
+    /// Anchor IDL to use when the program publishes none on-chain.
+    pub idl_override: Option<serde_json::Value>,
+}
+
+/// Scan `input` (an address or explorer link).
+pub fn scan(input: &str, source: &dyn AccountSource, opts: &ScanOptions) -> ScanReport {
+    let mut report = ScanReport::new(input.trim());
+    let parsed = match id::parse_input(input) {
+        Ok(p) => p,
+        Err(e) => {
+            report.status = ScanStatus::InvalidInput;
+            report.summary = e.to_string();
+            report.input_error = Some(e);
+            return report;
+        }
+    };
+    report.address = Some(parsed.address.clone());
+    report.cluster_hint = parsed.cluster_hint;
+    report.known_name = classify::known_name(&parsed.address).map(str::to_string);
+
+    // Hinted cluster first, then the others, so a wrong hint still finds the program.
+    let mut order: Vec<Cluster> = Vec::new();
+    if let Some(c) = opts.cluster {
+        order.push(c);
+    } else {
+        if let Some(h) = parsed.cluster_hint {
+            order.push(h);
+        }
+        order.extend(
+            Cluster::ALL
+                .iter()
+                .filter(|c| Some(**c) != parsed.cluster_hint),
+        );
+    }
+
+    let mut program: Option<(Cluster, RpcAccount, AccountKind)> = None;
+    let mut first_other: Option<(Cluster, AccountKind)> = None;
+    let queried = order.len();
+    let searched = order.clone();
+    for cluster in order {
+        match source.get_account(cluster, &parsed.address) {
+            Ok(Some(acct)) => {
+                let kind = classify::classify(&acct);
+                report.found_on.push(Presence {
+                    cluster,
+                    kind: kind.clone(),
+                });
+                if kind.is_scannable_program() {
+                    program = Some((cluster, acct, kind));
+                    break;
+                }
+                if first_other.is_none() {
+                    first_other = Some((cluster, kind));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => report.rpc_errors.push(e.to_string()),
+        }
+    }
+
+    // A pasted ProgramData address: scan the program it belongs to.
+    if program.is_none()
+        && let Some((cluster, AccountKind::ProgramData)) = &first_other
+    {
+        match source.program_for_programdata(*cluster, &parsed.address) {
+            Ok(Some(program_id)) => {
+                let mut inner = scan(
+                    &program_id,
+                    source,
+                    &ScanOptions {
+                        cluster: Some(*cluster),
+                        profile_only: opts.profile_only,
+                        idl_override: opts.idl_override.clone(),
+                    },
+                );
+                inner.input = report.input;
+                inner.notes.insert(
+                    0,
+                    format!(
+                        "the input is the ProgramData account {}; scanned its program {program_id}",
+                        parsed.address
+                    ),
+                );
+                return inner;
+            }
+            Ok(None) => {}
+            Err(e) => report.rpc_errors.push(e.to_string()),
+        }
+    }
+
+    let Some((cluster, acct, kind)) = program else {
+        match first_other {
+            Some((cluster, AccountKind::Builtin)) => {
+                report.status = ScanStatus::Builtin;
+                report.cluster = Some(cluster);
+                report.summary = format!(
+                    "{} is a builtin program on {}: it runs natively in the validator, so there is no bytecode to check",
+                    report.known_name.as_deref().unwrap_or("this address"),
+                    cluster.name()
+                );
+            }
+            Some((cluster, kind)) => {
+                report.status = ScanStatus::NotAProgram;
+                report.cluster = Some(cluster);
+                report.summary = format!("on {}: {}", cluster.name(), kind.describe());
+            }
+            None if report.rpc_errors.len() == queried => {
+                report.status = ScanStatus::RpcError;
+                report.summary = "could not reach the Solana RPC endpoints".into();
+            }
+            None => {
+                report.status = ScanStatus::NotFound;
+                let searched: Vec<&str> = searched.iter().map(|c| c.name()).collect();
+                report.summary = format!("no account at this address on {}", searched.join(", "));
+                if !report.rpc_errors.is_empty() {
+                    report
+                        .summary
+                        .push_str(" (some clusters could not be queried)");
+                }
+            }
+        }
+        return report;
+    };
+    report.cluster = Some(cluster);
+    if let Some(h) = parsed.cluster_hint
+        && h != cluster
+    {
+        report.notes.push(format!(
+            "the link pointed to {}, but the program was found on {}",
+            h.name(),
+            cluster.name()
+        ));
+    }
+
+    let (elf, upgrade) = match extract_program_elf(cluster, &acct, &kind, source) {
+        Ok(pair) => pair,
+        Err(ElfFetchErr::NotAProgram(msg)) => {
+            report.status = ScanStatus::NotAProgram;
+            report.summary = msg;
+            return report;
+        }
+        Err(ElfFetchErr::Rpc(msg)) => {
+            report.status = ScanStatus::RpcError;
+            report.summary = msg;
+            return report;
+        }
+    };
+
+    let trimmed_len = elf.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+    let trimmed = &elf[..trimmed_len];
+    let has = |needle: &str| {
+        bs58::decode(needle)
+            .into_vec()
+            .is_ok_and(|n| references_key(trimmed, &n))
+    };
+    let mut profile = ProgramProfile {
+        loader: acct.owner.clone(),
+        programdata: match &kind {
+            AccountKind::UpgradeableProgram { programdata } => Some(programdata.clone()),
+            _ => None,
+        },
+        deploy_slot: upgrade.as_ref().map(|u| u.deploy_slot),
+        upgradeable: upgrade
+            .as_ref()
+            .is_some_and(|u| u.upgrade_authority.is_some()),
+        upgrade_authority: upgrade.and_then(|u| u.upgrade_authority),
+        elf_size: trimmed.len(),
+        elf_sha256: hex(&Sha256::digest(trimmed)),
+        sbpf_version: trimmed
+            .get(48..52)
+            .filter(|_| trimmed.starts_with(b"\x7fELF"))
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        references_token_2022: has(classify::TOKEN_2022_PROGRAM),
+        references_spl_token: has(classify::TOKEN_PROGRAM),
+        references_associated_token: has(classify::ATA_PROGRAM),
+        anchor_framework: trimmed.windows(11).any(|w| w == b"AnchorError"),
+        loads_in_svm: false,
+        load_error: None,
+    };
+    if !trimmed.starts_with(b"\x7fELF") {
+        profile.load_error = Some("program data is not an ELF file".into());
+    } else if !opts.profile_only {
+        match autoscan::load_check(&parsed.bytes, &acct.owner, &elf) {
+            Ok(()) => profile.loads_in_svm = true,
+            Err(e) => profile.load_error = Some(e),
+        }
+    }
+
+    // Anchor IDL.
+    let mut idl_json = None;
+    match idl::anchor_idl_address(&parsed.bytes) {
+        Some(idl_addr) => match source.get_account(cluster, &idl_addr) {
+            Ok(Some(a)) => match idl::decode_idl_account(&a.data) {
+                Ok(json) => {
+                    report.idl = Some(idl::summarize(&idl_addr, &json));
+                    idl_json = Some(json);
+                }
+                Err(e) => report.idl_note = Some(format!("IDL account found but unreadable: {e}")),
+            },
+            Ok(None) => match &opts.idl_override {
+                Some(json) => {
+                    report.idl = Some(idl::summarize("(provided)", json));
+                    report.idl_note = Some("no Anchor IDL on-chain; using the provided IDL".into());
+                    idl_json = Some(json.clone());
+                }
+                None => report.idl_note = Some("no Anchor IDL published on-chain".into()),
+            },
+            Err(e) => report.idl_note = Some(format!("IDL lookup failed: {e}")),
+        },
+        None => report.idl_note = Some("cannot derive the IDL address".into()),
+    }
+
+    report
+        .notes
+        .extend(profile_notes(&profile, report.idl.as_ref()));
+    report.status = ScanStatus::Program;
+    report.summary = format!(
+        "{} on {} ({} bytes{})",
+        report
+            .known_name
+            .clone()
+            .or_else(|| report.idl.as_ref().map(|i| i.name.clone()))
+            .unwrap_or_else(|| "program".into()),
+        cluster.name(),
+        profile.elf_size,
+        if profile.upgradeable {
+            ", upgradeable"
+        } else {
+            ", immutable"
+        }
+    );
+    let loads = profile.loads_in_svm;
+    report.program = Some(profile);
+
+    if loads && !opts.profile_only {
+        report.autoscan = Some(autoscan::run_with_source(
+            &parsed.bytes,
+            &acct.owner,
+            &elf,
+            idl_json.as_ref(),
+            report.program.as_ref(),
+            Some((source, cluster)),
+        ));
+    }
+    report
+}
+
+enum ElfFetchErr {
+    NotAProgram(String),
+    Rpc(String),
+}
+
+fn extract_program_elf(
+    cluster: Cluster,
+    acct: &RpcAccount,
+    kind: &AccountKind,
+    source: &dyn AccountSource,
+) -> Result<(Vec<u8>, Option<ProgramDataInfo>), ElfFetchErr> {
+    match kind {
+        AccountKind::UpgradeableProgram { programdata } => {
+            match source.get_account(cluster, programdata) {
+                Ok(Some(pd)) => match classify::parse_programdata(&pd.data) {
+                    Some(info) => Ok((
+                        pd.data[classify::PROGRAMDATA_ELF_OFFSET..].to_vec(),
+                        Some(info),
+                    )),
+                    None => Err(ElfFetchErr::NotAProgram(
+                        "the program's ProgramData account is malformed".into(),
+                    )),
+                },
+                Ok(None) => Err(ElfFetchErr::NotAProgram(format!(
+                    "program account exists on {} but its ProgramData was closed: the program is no longer executable",
+                    cluster.name()
+                ))),
+                Err(e) => Err(ElfFetchErr::Rpc(e.to_string())),
+            }
+        }
+        AccountKind::LoaderV4Program => Ok((
+            acct.data
+                .get(classify::LOADER_V4_ELF_OFFSET..)
+                .unwrap_or_default()
+                .to_vec(),
+            classify::parse_loader_v4(&acct.data),
+        )),
+        _ => Ok((acct.data.clone(), None)),
+    }
+}
+
+/// Fetch raw executable SBF ELF bytes for `input` (program ID or explorer URL) from `source`.
+pub fn fetch_program_elf(
+    input: &str,
+    cluster_override: Option<Cluster>,
+    source: &dyn AccountSource,
+) -> Result<(Cluster, String, Vec<u8>), String> {
+    let parsed = id::parse_input(input).map_err(|e| e.to_string())?;
+    let mut order: Vec<Cluster> = Vec::new();
+    if let Some(c) = cluster_override {
+        order.push(c);
+    } else {
+        if let Some(h) = parsed.cluster_hint {
+            order.push(h);
+        }
+        order.extend(
+            Cluster::ALL
+                .iter()
+                .filter(|c| Some(**c) != parsed.cluster_hint),
+        );
+    }
+    let mut rpc_errs = Vec::new();
+    for cluster in order {
+        match source.get_account(cluster, &parsed.address) {
+            Ok(Some(acct)) => {
+                let kind = classify::classify(&acct);
+                if !kind.is_scannable_program() {
+                    return Err(format!("on {}: {}", cluster.name(), kind.describe()));
+                }
+                let (elf, _) =
+                    extract_program_elf(cluster, &acct, &kind, source).map_err(|e| match e {
+                        ElfFetchErr::NotAProgram(m) | ElfFetchErr::Rpc(m) => m,
+                    })?;
+                if !elf.starts_with(b"\x7fELF") {
+                    return Err("program account data is not an SBF ELF".into());
+                }
+                return Ok((cluster, parsed.address, elf));
+            }
+            Ok(None) => {}
+            Err(e) => rpc_errs.push(e.to_string()),
+        }
+    }
+    if rpc_errs.is_empty() {
+        Err(format!("no executable program found at {}", parsed.address))
+    } else {
+        Err(rpc_errs.join("; "))
+    }
+}
+
+fn profile_notes(p: &ProgramProfile, idl: Option<&IdlSummary>) -> Vec<String> {
+    let mut notes = Vec::new();
+    match &p.upgrade_authority {
+        Some(a) => notes.push(format!("upgradeable: {a} can replace the code at any time")),
+        None => notes.push("immutable: no upgrade authority".into()),
+    }
+    if p.references_token_2022 {
+        notes.push("bytecode references the Token-2022 program".into());
+    } else if p.references_spl_token {
+        notes.push(
+            "bytecode references SPL Token but not Token-2022: Token-2022 mints are probably rejected".into(),
+        );
+    } else {
+        notes.push("bytecode references neither token program directly (it may take the token program as an account)".into());
+    }
+    match idl {
+        Some(i) if i.format == idl::IdlFormat::Anchor030 => notes.push(format!(
+            "Anchor IDL ({} instructions, {} of {} accounts derivable from seeds or fixed addresses)",
+            i.instructions.len(),
+            i.resolvable_accounts,
+            i.total_accounts
+        )),
+        Some(i) => notes.push(format!(
+            "legacy Anchor IDL ({} instructions, no PDA seeds)",
+            i.instructions.len()
+        )),
+        None => {}
+    }
+    if let Some(e) = &p.load_error {
+        notes.push(format!("does not load in the SVM: {e}"));
+    }
+    notes
+}
+
+/// Whether SBF bytecode embeds a 32-byte key: either contiguously (read-only data) or split into
+/// four 64-bit immediates of `lddw` instructions, which is how compiled comparisons against a
+/// constant `Pubkey` usually appear.
+pub fn references_key(elf: &[u8], key: &[u8]) -> bool {
+    if key.len() != 32 {
+        return false;
+    }
+    if elf.windows(32).any(|w| w == key) {
+        return true;
+    }
+    key.chunks(8).all(|chunk| {
+        let (lo, hi) = chunk.split_at(4);
+        elf.windows(16).any(|w| {
+            w[0] == 0x18 && &w[4..8] == lo && w[8] == 0 && w[9..12] == [0, 0, 0] && &w[12..16] == hi
+        })
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Plain-text rendering of a report (used by the CLI and the server's text endpoint).
+pub fn render_text(r: &ScanReport) -> String {
+    use std::fmt::Write as _;
+    let mut o = String::new();
+    let status = match r.status {
+        ScanStatus::Program => "PROGRAM",
+        ScanStatus::InvalidInput => "INVALID INPUT",
+        ScanStatus::NotFound => "NOT FOUND",
+        ScanStatus::NotAProgram => "NOT A PROGRAM",
+        ScanStatus::Builtin => "BUILTIN",
+        ScanStatus::RpcError => "RPC ERROR",
+    };
+    let _ = writeln!(o, "{status}: {}", r.summary);
+    if let Some(a) = &r.address {
+        let _ = writeln!(
+            o,
+            "address   {a}{}",
+            r.known_name
+                .as_deref()
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(c) = r.cluster {
+        let _ = writeln!(o, "cluster   {}", c.name());
+    }
+    for p in &r.found_on {
+        let _ = writeln!(o, "seen on   {}: {}", p.cluster.name(), p.kind.describe());
+    }
+    if let Some(p) = &r.program {
+        let _ = writeln!(
+            o,
+            "loader    {}",
+            classify::known_name(&p.loader).unwrap_or(p.loader.as_str())
+        );
+        if let Some(pd) = &p.programdata {
+            let _ = writeln!(o, "programdata {pd}");
+        }
+        if let Some(slot) = p.deploy_slot {
+            let _ = writeln!(o, "deployed  slot {slot}");
+        }
+        let _ = writeln!(o, "bytecode  {} bytes, sha256 {}", p.elf_size, p.elf_sha256);
+        if let Some(v) = p.sbpf_version {
+            let _ = writeln!(o, "sbpf      e_flags {v}");
+        }
+        let _ = writeln!(
+            o,
+            "svm       {}",
+            if p.loads_in_svm {
+                "loaded and verified in Mollusk".to_string()
+            } else {
+                format!(
+                    "not loaded: {}",
+                    p.load_error.as_deref().unwrap_or("skipped")
+                )
+            }
+        );
+    }
+    if let Some(i) = &r.idl {
+        let _ = writeln!(
+            o,
+            "idl       {} ({:?}, {} instructions) at {}",
+            i.name,
+            i.format,
+            i.instructions.len(),
+            i.address
+        );
+    } else if let Some(n) = &r.idl_note {
+        let _ = writeln!(o, "idl       {n}");
+    }
+    for n in &r.notes {
+        let _ = writeln!(o, "note      {n}");
+    }
+    if let Some(a) = &r.autoscan {
+        if a.ran {
+            let _ = writeln!(o, "happy path {}", a.happy_path.join(" -> "));
+            let _ = writeln!(o, "profiles  {}", a.profiles.join(", "));
+            for f in &a.findings {
+                let _ = writeln!(
+                    o,
+                    "{} [{}] {}: {}",
+                    f.rule_id, f.severity, f.instruction, f.title
+                );
+                let _ = writeln!(o, "  {}", f.message);
+            }
+            if let Some(s) = a.score {
+                let _ = writeln!(o, "score     {s}/100 ({} findings)", a.findings.len());
+            }
+        } else {
+            let _ = writeln!(o, "checks    {}", a.note);
+        }
+    }
+    for e in &r.rpc_errors {
+        let _ = writeln!(o, "rpc       {e}");
+    }
+    o
+}

@@ -1,0 +1,23 @@
+[package]
+name = "tokenscope-scan"
+description = "Scan a deployed Solana program by its ID: resolve, fetch, profile and check it in the SVM"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bs58 = "0.5"
+flate2 = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+solana-pubkey = { version = "4.1", features = ["curve25519", "sha2"] }
+thiserror.workspace = true
+tokenscope-adapter = { path = "../tokenscope-adapter" }
+tokenscope-executor = { path = "../tokenscope-executor" }
+ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
+
+[lints]
+workspace = true
