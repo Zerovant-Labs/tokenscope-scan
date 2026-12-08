@@ -85,6 +85,29 @@ pub struct AutoscanReport {
 }
 
 impl AutoscanReport {
+    /// Whether evidence includes a warning or error rather than informational notes only.
+    pub fn has_actionable_findings(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| matches!(finding.severity.as_str(), "warning" | "error"))
+    }
+
+    fn update_score(&mut self) {
+        self.score = self
+            .checks
+            .iter()
+            .any(|check| matches!(check.outcome.as_str(), "ok" | "mismatch" | "reverted"))
+            .then(|| {
+                self.findings.iter().fold(100u8, |score, finding| {
+                    score.saturating_sub(match finding.severity.as_str() {
+                        "error" => 25,
+                        "warning" => 10,
+                        _ => 0,
+                    })
+                })
+            });
+    }
+
     /// A report for checks that could not run.
     pub fn skipped(note: impl Into<String>) -> Self {
         Self {
@@ -444,17 +467,7 @@ fn run_pinocchio_escrow_path(
         }
     }
 
-    let errors = report
-        .findings
-        .iter()
-        .filter(|f| f.severity == "error")
-        .count();
-    let warnings = report
-        .findings
-        .iter()
-        .filter(|f| f.severity == "warning")
-        .count();
-    report.score = Some(100u8.saturating_sub((errors * 25 + warnings * 10).min(100) as u8));
+    report.update_score();
     report.note =
         "no on-chain Anchor IDL; executed live fetched bytecode against the built-in TokenScope Pinocchio escrow layout with plain and 2% transfer-fee mints".into();
     Ok(report)
@@ -666,9 +679,7 @@ fn run_inner(
             });
         }
     }
-    let count = |sev: &str| report.findings.iter().filter(|f| f.severity == sev).count();
-    let (errors, warnings) = (count("error"), count("warning"));
-    report.score = Some(100u8.saturating_sub((errors * 25 + warnings * 10).min(100) as u8));
+    report.update_score();
     if !report.not_reached.is_empty() {
         notes.push(format!(
             "{} instruction(s) could not be reached with generated inputs and were not checked",
@@ -2575,6 +2586,35 @@ fn fixed_size(ty: &Value, types: &[Value], depth: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fee_score_requires_an_applicable_result_and_ignores_notes() {
+        let mut report = AutoscanReport::skipped("test");
+        report.checks.push(CheckRecord {
+            instruction: "transfer".into(),
+            fee_mint: "mint".into(),
+            outcome: "rejected".into(),
+        });
+        report.findings.push(AutoscanFinding {
+            rule_id: "T22-FEE-REJECTED".into(),
+            severity: "note".into(),
+            instruction: "transfer".into(),
+            title: "fee rejected".into(),
+            message: "the program rejected the fee mint".into(),
+        });
+        report.update_score();
+        assert_eq!(report.score, None);
+        assert!(!report.has_actionable_findings());
+
+        report.checks[0].outcome = "ok".into();
+        report.update_score();
+        assert_eq!(report.score, Some(100));
+
+        report.findings[0].severity = "warning".into();
+        report.update_score();
+        assert_eq!(report.score, Some(90));
+        assert!(report.has_actionable_findings());
+    }
 
     #[test]
     fn idl_encoding_rejects_values_that_exceed_the_budget() {
