@@ -106,19 +106,15 @@ impl AutoscanReport {
 pub fn load_check(program_id: &[u8; 32], _loader: &str, elf: &[u8]) -> Result<(), String> {
     let pid = Pubkey::new_from_array(*program_id);
     let elf = elf.to_vec();
-    quietly(move || {
+    catch_scan_panic(move || {
         let mut h = Harness::new();
         h.load_program(&pid, &elf);
     })
 }
 
-/// Run `f`, turning a panic into an error message without printing it.
-fn quietly<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    let prev = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
-    let res = catch_unwind(AssertUnwindSafe(f));
-    std::panic::set_hook(prev);
-    res.map_err(|p| {
+/// Run `f`, turning a panic into an error while preserving the host panic hook.
+fn catch_scan_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|p| {
         p.downcast_ref::<String>()
             .cloned()
             .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_string()))
@@ -200,9 +196,9 @@ pub fn run_with_source(
         Err(msg) => return AutoscanReport::skipped(msg),
     };
     let res = if let Some(idl) = idl_json {
-        quietly(|| run_inner(program_id, &staged.0, idl, source))
+        catch_scan_panic(|| run_inner(program_id, &staged.0, idl, source))
     } else {
-        quietly(|| run_pinocchio_escrow_path(&program_b58, &staged.0))
+        catch_scan_panic(|| run_pinocchio_escrow_path(&program_b58, &staged.0))
     }
     .unwrap_or_else(|e| Err(format!("the SVM aborted: {e}")));
     drop(staged);
@@ -216,7 +212,7 @@ pub fn run_pinocchio_escrow(program_id: &[u8; 32], elf: &[u8]) -> AutoscanReport
         Ok(f) => f,
         Err(msg) => return AutoscanReport::skipped(msg),
     };
-    let res = quietly(|| run_pinocchio_escrow_path(&program_b58, &staged.0))
+    let res = catch_scan_panic(|| run_pinocchio_escrow_path(&program_b58, &staged.0))
         .unwrap_or_else(|e| Err(format!("the SVM aborted: {e}")));
     drop(staged);
     res.unwrap_or_else(AutoscanReport::skipped)
@@ -1153,7 +1149,7 @@ impl Plan {
         for ix in &instructions {
             for a in ix["args"].as_array().into_iter().flatten() {
                 let name = a["name"].as_str().unwrap_or("");
-                args.assign(name, &a["type"], &types);
+                args.assign(name, &a["type"], &types)?;
             }
         }
 
@@ -1617,12 +1613,21 @@ impl Plan {
                 skipped.push(ix_name);
                 continue;
             };
+            if disc.len() > MAX_IDL_CALL_BYTES {
+                return Err("IDL instruction discriminator exceeds the byte limit".into());
+            }
             let mut data: Vec<u8> = disc
                 .iter()
                 .filter_map(|b| b.as_u64().and_then(|v| u8::try_from(v).ok()))
                 .collect();
             for a in ix["args"].as_array().into_iter().flatten() {
-                data.extend(args.bytes(a["name"].as_str().unwrap_or(""), &a["type"]));
+                let bytes = args.bytes(a["name"].as_str().unwrap_or(""), &a["type"]);
+                if bytes.len() > MAX_IDL_CALL_BYTES - data.len() {
+                    return Err(format!(
+                        "IDL instruction `{ix_name}` exceeds the byte limit"
+                    ));
+                }
+                data.extend_from_slice(bytes);
             }
             let mut metas = Vec::new();
             let mut ok = true;
@@ -1973,11 +1978,16 @@ fn role_of(acc: &Value, name: &str, program: &str, ata: &[u8], args: &ArgValues)
 // ---------------------------------------------------------------------------------------------
 // Arguments
 
+const MAX_IDL_CALL_BYTES: usize = 64 * 1024;
+const MAX_IDL_LAYOUT_BYTES: usize = 10 * 1024 * 1024;
+const MAX_IDL_ENCODING_NODES: usize = 8192;
+
 #[derive(Default)]
 struct ArgValues {
     values: HashMap<String, Vec<u8>>,
     seeds: HashMap<String, Vec<u8>>,
     next_amount: u64,
+    encoding_nodes: usize,
 }
 
 impl ArgValues {
@@ -1985,25 +1995,28 @@ impl ArgValues {
         format!("{name}:{ty}")
     }
 
-    fn bytes(&self, name: &str, ty: &Value) -> Vec<u8> {
+    fn bytes(&self, name: &str, ty: &Value) -> &[u8] {
         self.values
             .get(&Self::key(name, ty))
-            .cloned()
-            .unwrap_or_default()
+            .map_or(&[], Vec::as_slice)
     }
 
     fn seed_bytes(&self, name: &str) -> Option<Vec<u8>> {
         self.seeds.get(name).cloned()
     }
 
-    fn assign(&mut self, name: &str, ty: &Value, types: &[Value]) {
+    fn assign(&mut self, name: &str, ty: &Value, types: &[Value]) -> Result<(), String> {
         let key = Self::key(name, ty);
         if self.values.contains_key(&key) {
-            return;
+            return Ok(());
+        }
+        if self.values.len() == 256 {
+            return Err("IDL argument count exceeds the limit".into());
         }
         let mut out = Vec::new();
-        self.encode(name, ty, types, &mut out, 0);
+        self.encode(name, ty, types, &mut out, 0)?;
         self.values.insert(key, out);
+        Ok(())
     }
 
     fn int(&mut self, name: &str) -> u64 {
@@ -2043,7 +2056,7 @@ impl ArgValues {
         }
     }
 
-    /// Borsh-encode a plausible value; returns the seed form (raw bytes) for scalars and strings.
+    /// Borsh-encode a plausible value and cache scalar/string bytes used as PDA seeds.
     fn encode(
         &mut self,
         name: &str,
@@ -2051,9 +2064,13 @@ impl ArgValues {
         types: &[Value],
         out: &mut Vec<u8>,
         depth: usize,
-    ) -> Option<Vec<u8>> {
-        if depth > 6 {
-            return None;
+    ) -> Result<(), &'static str> {
+        self.encoding_nodes += 1;
+        if depth > 6
+            || self.encoding_nodes > MAX_IDL_ENCODING_NODES
+            || out.len() > MAX_IDL_CALL_BYTES
+        {
+            return Err("IDL argument encoding exceeds the complexity or byte limit");
         }
         if let Some(s) = ty.as_str() {
             let start = out.len();
@@ -2082,42 +2099,52 @@ impl ArgValues {
                     self.seeds
                         .entry(name.to_string())
                         .or_insert_with(|| b"ts".to_vec());
-                    return Some(b"ts".to_vec());
+                    return Ok(());
                 }
                 "bytes" => out.extend(0u32.to_le_bytes()),
-                _ => return None,
+                _ => return Ok(()),
             }
             let bytes = out[start..].to_vec();
             self.seeds
                 .entry(name.to_string())
                 .or_insert_with(|| bytes.clone());
-            return Some(bytes);
+            return if out.len() <= MAX_IDL_CALL_BYTES {
+                Ok(())
+            } else {
+                Err("IDL argument encoding exceeds the byte limit")
+            };
         }
         if ty.get("option").is_some() || ty.get("coption").is_some() {
             out.push(0);
-            return None;
+            return Ok(());
         }
         if ty.get("vec").is_some() {
             out.extend(0u32.to_le_bytes());
-            return None;
+            return Ok(());
         }
         if let Some(arr) = ty["array"].as_array() {
-            let n = arr.get(1).and_then(Value::as_u64).unwrap_or(0).min(64);
+            let n = arr
+                .get(1)
+                .and_then(Value::as_u64)
+                .filter(|&n| n <= 64)
+                .ok_or("IDL argument array length exceeds the limit or is malformed")?;
             for _ in 0..n {
-                self.encode(name, &arr[0], types, out, depth + 1);
+                self.encode(name, &arr[0], types, out, depth + 1)?;
             }
-            return None;
+            return Ok(());
         }
         if let Some(def) = ty["defined"]["name"]
             .as_str()
             .or_else(|| ty["defined"].as_str())
         {
-            let t = types.iter().find(|t| t["name"] == def)?;
+            let Some(t) = types.iter().find(|t| t["name"] == def) else {
+                return Ok(());
+            };
             match t["type"]["kind"].as_str() {
                 Some("struct") => {
                     for f in t["type"]["fields"].as_array().into_iter().flatten() {
                         let fname = f["name"].as_str().unwrap_or(name);
-                        self.encode(fname, &f["type"], types, out, depth + 1);
+                        self.encode(fname, &f["type"], types, out, depth + 1)?;
                     }
                 }
                 Some("enum") => {
@@ -2125,14 +2152,18 @@ impl ArgValues {
                     if let Some(v0) = t["type"]["variants"].as_array().and_then(|v| v.first()) {
                         for f in v0["fields"].as_array().into_iter().flatten() {
                             let ft = f.get("type").unwrap_or(f);
-                            self.encode(name, ft, types, out, depth + 1);
+                            self.encode(name, ft, types, out, depth + 1)?;
                         }
                     }
                 }
                 _ => {}
             }
         }
-        None
+        if out.len() <= MAX_IDL_CALL_BYTES {
+            Ok(())
+        } else {
+            Err("IDL argument encoding exceeds the byte limit")
+        }
     }
 }
 
@@ -2168,15 +2199,18 @@ fn layouts(idl_json: &Value, types: &[Value]) -> Vec<Layout> {
             } else if f["type"] == "pubkey" || f["type"] == "publicKey" {
                 pubkeys.push((fname.to_string(), off));
             }
-            match fixed_size(&f["type"], types, 0) {
-                Some(n) => {
+            let next = fixed_size(&f["type"], types, 0)
+                .and_then(|size| off.checked_add(size))
+                .filter(|&end| end <= MAX_IDL_LAYOUT_BYTES);
+            match next {
+                Some(end) => {
                     if matches!(
                         f["type"].as_str(),
                         Some("u8" | "i8" | "bool" | "u16" | "i16" | "u32" | "i32" | "u64" | "i64")
                     ) {
-                        last_scalar_range = Some((off, off + n));
+                        last_scalar_range = Some((off, end));
                     }
-                    off += n;
+                    off = end;
                 }
                 None => {
                     fixed = false;
@@ -2518,8 +2552,8 @@ fn fixed_size(ty: &Value, types: &[Value], depth: usize) -> Option<usize> {
         });
     }
     if let Some(arr) = ty["array"].as_array() {
-        let n = arr.get(1).and_then(Value::as_u64)? as usize;
-        return fixed_size(&arr[0], types, depth + 1).map(|s| s * n);
+        let n = usize::try_from(arr.get(1).and_then(Value::as_u64)?).ok()?;
+        return fixed_size(&arr[0], types, depth + 1)?.checked_mul(n);
     }
     if let Some(def) = ty["defined"]["name"]
         .as_str()
@@ -2529,9 +2563,9 @@ fn fixed_size(ty: &Value, types: &[Value], depth: usize) -> Option<usize> {
         if t["type"]["kind"] != "struct" {
             return None;
         }
-        let mut total = 0;
+        let mut total = 0usize;
         for f in t["type"]["fields"].as_array()? {
-            total += fixed_size(&f["type"], types, depth + 1)?;
+            total = total.checked_add(fixed_size(&f["type"], types, depth + 1)?)?;
         }
         return Some(total);
     }
@@ -2541,6 +2575,23 @@ fn fixed_size(ty: &Value, types: &[Value], depth: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idl_encoding_rejects_values_that_exceed_the_budget() {
+        let small = serde_json::json!({"array": ["u64", 2]});
+        let large = serde_json::json!({"array": [{"array": [{"array": ["u64", 16]}, 32]}, 32]});
+        let mut args = ArgValues::default();
+        args.assign("fixed", &small, &[]).unwrap();
+        assert_eq!(args.bytes("fixed", &small).len(), 16);
+        assert!(args.assign("large", &large, &[]).is_err());
+        assert!(args.bytes("large", &large).is_empty());
+    }
+
+    #[test]
+    fn fixed_size_rejects_unrepresentable_array_size() {
+        let array = serde_json::json!({"array": ["u64", usize::MAX]});
+        assert_eq!(fixed_size(&array, &[], 0), None);
+    }
 
     #[test]
     fn supports_builtin_layout_covers_devnet_escrows() {
