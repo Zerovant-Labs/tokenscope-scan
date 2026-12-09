@@ -139,6 +139,33 @@ impl ScanReport {
     }
 }
 
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn unscored_scan_reports_limits_and_keeps_notes_informational() {
+        let mut scan = ScanReport::new("local fixture");
+        scan.status = ScanStatus::Program;
+        let mut automatic = autoscan::AutoscanReport::skipped("fee comparison was rejected");
+        automatic.ran = true;
+        automatic.findings.push(autoscan::AutoscanFinding {
+            rule_id: "T22-FEE-REJECTED".into(),
+            severity: "note".into(),
+            instruction: "record".into(),
+            title: "Fee mint rejected".into(),
+            message: "The fixture declined the fee mint.".into(),
+        });
+        assert!(!automatic.has_actionable_findings());
+        scan.autoscan = Some(automatic);
+
+        let report = render_text(&scan);
+        assert!(report.contains("no scored fee comparisons"), "{report}");
+        assert!(report.contains("fee comparison was rejected"), "{report}");
+        assert!(report.contains("T22-FEE-REJECTED [note]"), "{report}");
+    }
+}
+
 /// Scan options.
 #[derive(Debug, Clone, Default)]
 pub struct ScanOptions {
@@ -625,9 +652,14 @@ pub fn render_text(r: &ScanReport) -> String {
             }
             if let Some(s) = a.score {
                 let _ = writeln!(o, "score     {s}/100 ({} findings)", a.findings.len());
+            } else {
+                let _ = writeln!(o, "checks    no scored fee comparisons");
             }
         } else {
-            let _ = writeln!(o, "checks    {}", a.note);
+            let _ = writeln!(o, "checks    skipped");
+        }
+        if !a.note.is_empty() {
+            let _ = writeln!(o, "note      {}", a.note);
         }
     }
     for e in &r.rpc_errors {
