@@ -1,0 +1,78 @@
+name: Scan CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  RUSTFLAGS: ""
+  PLATFORM_TOOLS_SHA256: 7b82eb420b5aebd1e5590db0ae25c523eca06724d4238ae02139690535636c37
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the Framework dependency pin
+        id: framework
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          import tomllib
+
+          with open("crates/tokenscope-scan/Cargo.toml", "rb") as manifest:
+              deps = tomllib.load(manifest)["dependencies"]
+          pins = {(deps[name]["git"], deps[name]["rev"]) for name in ("tokenscope-adapter", "tokenscope-executor")}
+          [(url, rev)] = pins
+          assert url == "https://github.com/Zerovant-Labs/tokenscope-framework.git"
+          assert re.fullmatch(r"[0-9a-f]{40}", rev)
+          print(f"rev={rev}")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: Zerovant-Labs/tokenscope-framework
+          ref: ${{ steps.framework.outputs.rev }}
+          path: target/framework
+          persist-credentials: false
+      - name: Install Rust 1.99.0
+        run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy
+      - name: Install build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/cargo-build-sbf
+            ~/.cache/solana
+          key: scan-${{ hashFiles('Cargo.lock', 'target/framework/programs/*/Cargo.lock', 'target/framework/demo/escrow-anchor/Cargo.lock') }}-pt1.58-bsbf4.5.0
+      - name: Install cargo-build-sbf 4.5.0
+        run: command -v cargo-build-sbf || cargo install cargo-build-sbf --version 4.5.0 --locked
+      - name: Install Solana platform-tools v1.58
+        run: |
+          set -eu
+          if [ ! -x "$HOME/.cache/solana/v1.58/platform-tools/rust/bin/rustc" ]; then
+            curl -fsSL -o /tmp/pt.tar.bz2 https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2
+            echo "$PLATFORM_TOOLS_SHA256  /tmp/pt.tar.bz2" | sha256sum -c -
+            mkdir -p "$HOME/.cache/solana/v1.58/platform-tools"
+            tar xjf /tmp/pt.tar.bz2 -C "$HOME/.cache/solana/v1.58/platform-tools"
+          fi
+      - name: Build and verify pinned fixtures
+        run: |
+          test "$(git -C target/framework rev-parse HEAD)" = "${{ steps.framework.outputs.rev }}"
+          export TOKENSCOPE_PROGRAM_DIR="$GITHUB_WORKSPACE/target/sbf-programs"
+          export TOKENSCOPE_DEMO_DIR="$TOKENSCOPE_PROGRAM_DIR"
+          ./target/framework/scripts/build-programs.sh
+          ./target/framework/scripts/build-anchor-demo.sh
+          echo "TOKENSCOPE_PROGRAM_DIR=$TOKENSCOPE_PROGRAM_DIR" >> "$GITHUB_ENV"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
