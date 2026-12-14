@@ -1,21 +1,38 @@
 //! Automatic checks on the Solana Foundation Anchor escrow (demo/escrow-anchor) from its IDL alone.
-//! Needs `target/demo/escrow.so` (built by `scripts/run-live-demo.sh`); skipped when absent.
+//! Uses the locked Framework fixture set in `TOKENSCOPE_PROGRAM_DIR`.
 
-use std::path::Path;
+use std::{fs, path::PathBuf};
 
+use tokenscope_executor::sha256_hex;
 use tokenscope_scan::autoscan;
+
+fn fixture(name: &str, manifest: &str) -> Vec<u8> {
+    let dir = PathBuf::from(
+        std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
+            .expect("set TOKENSCOPE_PROGRAM_DIR to the verified Framework fixture directory"),
+    );
+    let path = dir.join(name);
+    let bytes = fs::read(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+    let manifest = dir.join(manifest);
+    let checksums =
+        fs::read_to_string(&manifest).unwrap_or_else(|err| panic!("{}: {err}", manifest.display()));
+    let digest = sha256_hex(&bytes);
+    assert!(
+        checksums
+            .lines()
+            .any(|line| line == format!("{digest}  {name}")),
+        "{} does not match {}",
+        path.display(),
+        manifest.display()
+    );
+    bytes
+}
 
 #[test]
 fn escrow_idl_alone_reproduces_the_three_fee_findings() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let Ok(elf) = std::fs::read(root.join("target/demo/escrow.so")) else {
-        eprintln!("skipped: build target/demo/escrow.so with scripts/run-live-demo.sh");
-        return;
-    };
-    let idl: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(root.join("demo/escrow-anchor/idl.json")).unwrap(),
-    )
-    .unwrap();
+    let elf = fixture("escrow.so", "ANCHOR_SHA256SUMS");
+    let idl: serde_json::Value =
+        serde_json::from_slice(&fixture("escrow-idl.json", "ANCHOR_SHA256SUMS")).unwrap();
     let pid: [u8; 32] = bs58::decode("3o3jk7aj2aGCGsbChkgeNdHcBmeEmGA7BtpnTXdVSgtr")
         .into_vec()
         .unwrap()
@@ -46,17 +63,8 @@ fn escrow_idl_alone_reproduces_the_three_fee_findings() {
 
 #[test]
 fn pinocchio_escrow_builtin_layout_catches_vulnerable_and_passes_corrected() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let Ok(vuln_elf) = std::fs::read(root.join("target/sbf-programs/demo_escrow_vulnerable.so"))
-    else {
-        eprintln!("skipped: build target/sbf-programs with scripts/build-programs.sh");
-        return;
-    };
-    let Ok(corr_elf) = std::fs::read(root.join("target/sbf-programs/demo_escrow_corrected.so"))
-    else {
-        eprintln!("skipped: build target/sbf-programs with scripts/build-programs.sh");
-        return;
-    };
+    let vuln_elf = fixture("demo_escrow_vulnerable.so", "SHA256SUMS");
+    let corr_elf = fixture("demo_escrow_corrected.so", "SHA256SUMS");
 
     let vuln_id: [u8; 32] = bs58::decode("BYNHabimxQiTqDbRwvjMxvdQsHZfEq2Em8A1BcMah258")
         .into_vec()

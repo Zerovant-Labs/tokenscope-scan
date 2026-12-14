@@ -1,0 +1,35 @@
+# TokenScope Scan
+
+The standalone `tokenscope-scan` Rust library resolves Solana addresses,
+profiles program bytecode and Anchor IDLs, and reports supported Token-2022
+checks. The [TokenScope product](https://github.com/Zerovant-Labs/tokenscope)
+supplies the `tokenscope scan` command and HTTP service.
+
+## Build and verify
+
+Use the [pinned Rust toolchain](rust-toolchain.toml) and the SBF build
+prerequisites in the [Framework toolchain guide](https://github.com/Zerovant-Labs/tokenscope-framework/blob/main/docs/toolchain.md).
+Cargo reads the exact Framework revision from
+[the scanner crate manifest](crates/tokenscope-scan/Cargo.toml).
+
+```sh
+cargo build --workspace --locked
+framework_rev=$(python3 -c 'import tomllib; print(tomllib.load(open("crates/tokenscope-scan/Cargo.toml", "rb"))["dependencies"]["tokenscope-adapter"]["rev"])')
+git clone --no-checkout https://github.com/Zerovant-Labs/tokenscope-framework.git target/framework
+git -C target/framework checkout --detach "$framework_rev"
+export TOKENSCOPE_PROGRAM_DIR="$PWD/target/sbf-programs"
+export TOKENSCOPE_DEMO_DIR="$TOKENSCOPE_PROGRAM_DIR"
+./target/framework/scripts/build-programs.sh
+./target/framework/scripts/build-anchor-demo.sh
+cargo test --workspace --locked
+```
+
+The two integration tests use the verified local Framework fixtures and
+their checksum manifests. To reuse a build, point `TOKENSCOPE_PROGRAM_DIR`
+at the directory containing those same outputs from the pinned revision.
+Missing or mismatched fixture files fail the tests. The suite uses local
+inputs or mocked RPC and does not need credentials or live RPC access.
+
+See the [scanner API and compatibility reference](docs/scanner.md)
+for entry points, output status and support boundaries. See the
+[security policy](SECURITY.md) for disclosure instructions.
