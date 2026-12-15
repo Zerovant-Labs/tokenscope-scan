@@ -449,3 +449,276 @@ fn release_evidence_authenticates_local_inputs_and_preserves_scope() {
         Err(ReleaseEvidenceError::InvalidRelease)
     ));
 }
+
+mod compatibility {
+    use super::{Digest, Sha256, Value, json};
+    use tokenscope_model::{
+        Campaign, ExecutionTrace, OutcomeClass, RunRecord, Scenario,
+        compatibility_profile::{
+            CompatibilityDisposition, CompatibilityProfile, IssuerPolicyProfile,
+            ObservedProfileContext, ProfileRuntime, ProfileTarget, ScopeCheck, VersionedId,
+        },
+        evidence_view::Evidence,
+    };
+    use tokenscope_scan::{
+        CompatibilityReport, CompatibilityReportError, ReviewedCompatibilityJson,
+        SavedCompatibilityEvidence, compatibility_report,
+    };
+
+    fn digest(json: &str) -> String {
+        format!("{:x}", Sha256::digest(json.as_bytes()))
+    }
+
+    fn evaluate(
+        policy: &str,
+        profile: &str,
+        observed: &ObservedProfileContext,
+        evidence: SavedCompatibilityEvidence<'_>,
+        time: u64,
+    ) -> Result<CompatibilityReport, CompatibilityReportError> {
+        compatibility_report(
+            ReviewedCompatibilityJson {
+                json: policy,
+                sha256: &digest(policy),
+            },
+            ReviewedCompatibilityJson {
+                json: profile,
+                sha256: &digest(profile),
+            },
+            observed,
+            evidence,
+            time,
+        )
+    }
+
+    fn synthetic_case(
+        exclusions: Value,
+        outcome: Value,
+    ) -> (
+        String,
+        CompatibilityProfile,
+        Campaign,
+        ObservedProfileContext,
+    ) {
+        let scenario: Scenario = serde_json::from_value(json!({
+            "schema_version": 1, "name": "synthetic", "seed": 0, "target": "fixture",
+            "mint": {"decimals": 0}, "initial_balance": 1,
+            "actions": [{"kind":"deposit","amount":1}]
+        }))
+        .unwrap();
+        let program_id = super::ADDRESS;
+        let elf = "a".repeat(64);
+        let lock = "b".repeat(64);
+        let policy = json!({
+            "kind": "issuer_policy_profile", "schema_version": 1,
+            "profile": {"id": "fixture-policy", "version": "1"},
+            "issuer_policy": {"declaration": {"id": "fixture-issuer", "version": "1"}, "sha256": "c".repeat(64)},
+            "declared_extensions": [{"extension": "TransferFeeConfig", "stance": "required"}],
+            "unlisted_extensions": "out_of_scope",
+            "prerequisites": [{"id": "fixture-only", "statement": "Use the declared synthetic binary."}],
+            "supported_versions": {"program_elf_sha256": [elf], "runtimes": [{"name": "fixture-runtime", "versions": ["1"]}]},
+            "assessment_scope": {"kind": "campaign", "observation_model": "escrow", "scenario_ids": [scenario.id()]},
+            "exclusions": exclusions,
+            "validity": {"not_before": 1, "expires_at": 5},
+            "required_checks": [{
+                "property": {"producer_namespace": "campaign_registry", "property_id": "fixture-property", "definition_version": "1"},
+                "positions": [0], "allow_inapplicable": true
+            }]
+        }).to_string();
+        let profile = IssuerPolicyProfile::from_json(&policy)
+            .unwrap()
+            .bind(
+                VersionedId {
+                    id: "fixture-profile".into(),
+                    version: "1".into(),
+                },
+                ProfileTarget {
+                    target_id: scenario.target.clone(),
+                    program_id: program_id.into(),
+                    elf_sha256: elf.clone(),
+                },
+                ProfileRuntime {
+                    name: "fixture-runtime".into(),
+                    version: "1".into(),
+                    dependency_lock_sha256: lock.clone(),
+                },
+            )
+            .unwrap();
+        let snapshot = json!({
+            "vault_amount": 0, "escrow_recorded": 0, "depositor_balance": 1,
+            "destination_balance": 0, "depositor_frozen": false, "attacker_balance": 0
+        });
+        let mut raw_trace = json!({
+            "schema_version": 1, "scenario_id": scenario.id(), "target": scenario.target,
+            "initial": snapshot, "accounts": [],
+            "steps": [{
+                "index": 0, "action": scenario.actions[0], "before": snapshot, "after": snapshot,
+                "status": {"status":"ok"}, "logs": [], "compute_units": 0
+            }],
+            "provenance": {
+                "program_elf_sha256": {(program_id): elf}, "scenario_config_sha256": digest(&scenario.to_json()),
+                "runtime_dependency_lock_sha256": lock
+            },
+            "has_applicable_verdicts": true
+        });
+        let observations: ExecutionTrace = serde_json::from_value(raw_trace.clone()).unwrap();
+        raw_trace["required_property_evidence"] = json!({
+            "producer_namespace": "campaign_registry", "profile_id": profile.profile.id, "profile_version": profile.profile.version,
+            "observation_sha256": observations.observation_sha256(),
+            "properties": [{
+                "property_id":"fixture-property", "definition_version":"1",
+                "preconditions": [], "expected": "Synthetic position", "allow_inapplicable":true,
+                "positions":[{"step_index":0, "outcome":outcome}]
+            }]
+        });
+        let campaign = Campaign::new(
+            scenario.target.clone(),
+            0,
+            vec![RunRecord {
+                scenario_id: scenario.id(),
+                scenario,
+                outcome: OutcomeClass::Pass,
+                setup_error: None,
+                trace: Some(serde_json::from_value(raw_trace).unwrap()),
+                findings: vec![],
+            }],
+        );
+        let observed = ObservedProfileContext {
+            target: Evidence::observed(profile.target.clone()),
+            runtime: Evidence::observed(profile.runtime.clone()),
+            issuer_policy: Evidence::observed(profile.issuer_policy.clone()),
+            scope: Evidence::observed(profile.scope.clone()),
+        };
+        (policy, profile, campaign, observed)
+    }
+
+    #[test]
+    fn saved_required_positions_determine_scoped_dispositions() {
+        use CompatibilityDisposition::*;
+        for (outcome, exclusions, expected) in [
+            (json!({"status":"held"}), json!([]), Verified),
+            (
+                json!({"status":"held"}),
+                json!([{"subject":"other extensions","reason":"only the saved fee scenario is in scope"}]),
+                Restricted,
+            ),
+            (
+                json!({"status":"violated","observed":"fixture difference"}),
+                json!([]),
+                Failed,
+            ),
+            (
+                json!({"status":"inapplicable","reason":"fixture lacks the prerequisite"}),
+                json!([]),
+                Inconclusive,
+            ),
+            (json!({"status":"missing"}), json!([]), Inconclusive),
+        ] {
+            let (policy, profile, campaign, mut observed) = synthetic_case(exclusions, outcome);
+            let profile_json = serde_json::to_string(&profile).unwrap();
+            let bytes = campaign.to_json();
+            let sha256 = digest(&bytes);
+            let source = SavedCompatibilityEvidence::Campaign(ReviewedCompatibilityJson {
+                json: &bytes,
+                sha256: &sha256,
+            });
+            let report = evaluate(&policy, &profile_json, &observed, source, 2).unwrap();
+            assert_eq!(report.assessment.disposition, expected);
+            assert_eq!(report.profile.exclusions, profile.exclusions);
+            assert_eq!(report.evidence_sha256.as_deref(), Some(sha256.as_str()));
+            assert_eq!(report.catalog.unwrap().source_campaign_sha256, sha256);
+            assert_eq!(
+                evaluate(&policy, &profile_json, &observed, source, 5)
+                    .unwrap()
+                    .assessment
+                    .disposition,
+                Inconclusive,
+            );
+            observed.runtime = Evidence::Unavailable;
+            let missing = evaluate(&policy, &profile_json, &observed, source, 2).unwrap();
+            assert_eq!(missing.assessment.disposition, Inconclusive);
+            assert_eq!(missing.assessment.scope.runtime, ScopeCheck::Unavailable);
+
+            observed.runtime = Evidence::observed(profile.runtime.clone());
+            observed.target = Evidence::observed(ProfileTarget {
+                elf_sha256: "f".repeat(64),
+                ..profile.target
+            });
+            let mismatch = evaluate(&policy, &profile_json, &observed, source, 2).unwrap();
+            assert_eq!(mismatch.assessment.disposition, Inconclusive);
+            assert_eq!(mismatch.assessment.scope.target, ScopeCheck::Mismatched);
+        }
+    }
+
+    #[test]
+    fn explicit_producer_status_and_unavailable_evidence_remain_distinct() {
+        use CompatibilityDisposition::*;
+        let (policy, profile, _, observed) = synthetic_case(json!([]), json!({"status":"held"}));
+        let profile = serde_json::to_string(&profile).unwrap();
+        for (status, disposition) in [("unsupported", Unsupported), ("untested", Untested)] {
+            let record = json!({"profile_sha256":digest(&profile), "status":status}).to_string();
+            let result = evaluate(
+                &policy,
+                &profile,
+                &observed,
+                SavedCompatibilityEvidence::ProducerStatus(ReviewedCompatibilityJson {
+                    json: &record,
+                    sha256: &digest(&record),
+                }),
+                2,
+            )
+            .unwrap();
+            assert_eq!(result.assessment.disposition, disposition);
+            assert!(result.catalog.is_none());
+        }
+        let unavailable = evaluate(
+            &policy,
+            &profile,
+            &observed,
+            SavedCompatibilityEvidence::Unavailable,
+            2,
+        )
+        .unwrap();
+        assert_eq!(unavailable.assessment.disposition, Inconclusive);
+        assert!(matches!(
+            unavailable.assessment.evidence,
+            Evidence::Unavailable
+        ));
+        assert!(unavailable.evidence_sha256.is_none());
+    }
+
+    #[test]
+    fn unreviewed_or_unbound_sources_cannot_establish_compatibility() {
+        let (policy, mut profile, campaign, observed) =
+            synthetic_case(json!([]), json!({"status":"held"}));
+        let profile_json = serde_json::to_string(&profile).unwrap();
+        let source = SavedCompatibilityEvidence::Campaign(ReviewedCompatibilityJson {
+            json: &campaign.to_json(),
+            sha256: &"0".repeat(64),
+        });
+        assert!(matches!(
+            evaluate(&policy, &profile_json, &observed, source, 2),
+            Err(CompatibilityReportError::DigestMismatch("campaign"))
+        ));
+        profile.validity.expires_at += 1;
+        assert!(matches!(
+            evaluate(
+                &policy,
+                &serde_json::to_string(&profile).unwrap(),
+                &observed,
+                SavedCompatibilityEvidence::Unavailable,
+                2
+            ),
+            Err(CompatibilityReportError::ProfileBinding)
+        ));
+        let record = json!({"profile_sha256":"0".repeat(64), "status":"untested"}).to_string();
+        let source = SavedCompatibilityEvidence::ProducerStatus(ReviewedCompatibilityJson {
+            json: &record,
+            sha256: &digest(&record),
+        });
+        assert!(matches!(
+            evaluate(&policy, &profile_json, &observed, source, 2),
+            Err(CompatibilityReportError::ProducerProfileMismatch)
+        ));
+    }
+}
