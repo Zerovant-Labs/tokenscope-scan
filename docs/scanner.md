@@ -64,6 +64,31 @@ Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path
 
 The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.
 
+## Local build and release evidence
+
+The Rust evidence API works alongside a saved SCAN-V1 report. A digest from
+`ProgramProfile` records observed bytes. `build_evidence` returns
+`observed_digest` when no attestation was supplied, or `unavailable` when the
+report has no usable digest. A `verified_attestation` requires an independently
+authenticated claim and a matching cluster, address and normalized binary
+digest. The caller must trust the saved observation as well as the claim.
+
+`verify_release_evidence` accepts an independently trusted SHA-256 of the exact
+release attestation JSON bytes. Version 1 binds a release identifier, source
+repository and full Git revision, build runtime, configuration digest and
+program identity to a dependency manifest digest. Dependency manifest version 1
+records the exact Cargo.lock digest and the publisher's declared Framework
+revision. Verification binds the local manifest, lockfile and configuration
+bytes to their digests. Use the SCAN-V1 trailing-zero convention for the program
+digest and full file bytes for all other digests.
+
+The checked-in regressions use synthetic release claims and lockfile bytes.
+Publisher authorization, trusted pin delivery, build reproduction, release
+publication and product adoption require separate acceptance. Verification
+returns the Framework declaration from the authenticated manifest. Workspace
+composition still verifies its own dependency pins. The local API performs no
+build or external lookup.
+
 ## SCAN-V1 sample set 1
 
 The [manifest](../fixtures/responses/manifest.json) identifies the scanner source revision, schema, expected meaning and SHA-256 of each complete JSON file, including its final newline. The samples are bare ScanReport payloads. Master owns the HTTP envelope.
