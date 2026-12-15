@@ -75,3 +75,28 @@ The [manifest](../fixtures/responses/manifest.json) identifies the scanner sourc
 | [Unscored](../fixtures/responses/unscored.json) | Constructed consumer example with a synthetic IDL, load result and fee records. A rejected check has an informational finding. A prefix failure leaves the later check inconclusive. Both preserve a null score. |
 
 All addresses and cluster labels describe local mock inputs. The unscored example borrows static bytes from the pinned Framework forwarder fixture. Its comparison records illustrate the wire contract and supply no behavioral evidence about that fixture.
+
+## Local build and release evidence
+
+The Rust evidence API works alongside a saved SCAN-V1 report. A digest from
+`ProgramProfile` records observed bytes. `build_evidence` returns
+`observed_digest` when no attestation was supplied, or `unavailable` when the
+report has no usable digest. A `verified_attestation` requires an independently
+authenticated claim and a matching cluster, address and normalized binary
+digest. The caller must trust the saved observation as well as the claim.
+
+`verify_release_evidence` accepts an independently trusted SHA-256 of the exact
+release attestation JSON bytes. Version 1 binds a release identifier, source
+repository and full Git revision, build runtime, configuration digest and
+program identity to a dependency manifest digest. Dependency manifest version 1
+records the exact Cargo.lock digest and the publisher's declared Framework
+revision. Verification binds the local manifest, lockfile and configuration
+bytes to their digests. Use the SCAN-V1 trailing-zero convention for the program
+digest and full file bytes for all other digests.
+
+The checked-in regressions use synthetic release claims and lockfile bytes.
+Publisher authorization, trusted pin delivery, build reproduction, release
+publication and product adoption require separate acceptance. Verification
+returns the Framework declaration from the authenticated manifest. Workspace
+composition still verifies its own dependency pins. The local API performs no
+build or external lookup.

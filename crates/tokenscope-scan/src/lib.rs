@@ -213,6 +213,108 @@ fn is_hex(value: &str, length: usize) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Versioned identity of the dependency inputs declared by a release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependencyManifest {
+    /// Dependency manifest schema. The verifier accepts version 1.
+    pub schema_version: u32,
+    /// SHA-256 of the exact build lockfile bytes.
+    pub cargo_lock_sha256: String,
+    /// Declared full Git revision of the Framework dependency.
+    pub framework_revision: String,
+}
+
+/// Release claim binding the build and its dependency manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseAttestation {
+    /// Attestation schema. The verifier accepts version 1.
+    pub schema_version: u32,
+    /// Release identifier in the trusted publisher's namespace.
+    pub release: String,
+    /// Source-to-binary identity claim.
+    pub build: BuildAttestation,
+    /// SHA-256 of the exact dependency manifest bytes.
+    pub dependency_manifest_sha256: String,
+}
+
+/// The authenticated release, manifest and digest checked against local inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VerifiedRelease {
+    /// Release claim matched to the saved ScanReport.
+    pub attestation: ReleaseAttestation,
+    /// Dependency manifest matched to the supplied lockfile.
+    pub dependencies: DependencyManifest,
+    /// Out-of-band digest used to authenticate the attestation.
+    pub attestation_sha256: String,
+}
+
+/// Reason the local release evidence was insufficient.
+#[derive(Debug, thiserror::Error)]
+pub enum ReleaseEvidenceError {
+    /// The external trust anchor did not match the attestation bytes.
+    #[error("release attestation digest differs from the trusted digest")]
+    AttestationDigest,
+    /// JSON did not match the supported shape.
+    #[error("invalid release evidence JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// Schema versions or required release fields were invalid.
+    #[error("unsupported release evidence version or invalid release identity")]
+    InvalidRelease,
+    /// A supplied artifact did not match its authenticated digest.
+    #[error("{0} digest differs from the release evidence")]
+    ArtifactDigest(&'static str),
+    /// The saved report contained no usable program digest.
+    #[error("binary evidence unavailable")]
+    BinaryUnavailable,
+    /// Source-to-binary claim failed validation.
+    #[error(transparent)]
+    Build(#[from] BuildEvidenceError),
+}
+
+/// Verify release evidence from local bytes and an independently trusted SHA-256 pin.
+///
+/// Obtain the pin from an authenticated owner channel. The verifier checks the supplied
+/// lockfile and build configuration bytes and returns the publisher's Framework declaration.
+pub fn verify_release_evidence(
+    report: &ScanReport,
+    trusted_attestation_sha256: &str,
+    attestation_bytes: &[u8],
+    dependency_manifest_bytes: &[u8],
+    lockfile_bytes: &[u8],
+    build_config_bytes: &[u8],
+) -> Result<VerifiedRelease, ReleaseEvidenceError> {
+    if trusted_attestation_sha256 != hex(&Sha256::digest(attestation_bytes)) {
+        return Err(ReleaseEvidenceError::AttestationDigest);
+    }
+    let attestation: ReleaseAttestation = serde_json::from_slice(attestation_bytes)?;
+    if attestation.schema_version != 1 || attestation.release.trim().is_empty() {
+        return Err(ReleaseEvidenceError::InvalidRelease);
+    }
+    if attestation.dependency_manifest_sha256 != hex(&Sha256::digest(dependency_manifest_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("dependency manifest"));
+    }
+    let dependencies: DependencyManifest = serde_json::from_slice(dependency_manifest_bytes)?;
+    if dependencies.schema_version != 1 || !is_hex(&dependencies.framework_revision, 40) {
+        return Err(ReleaseEvidenceError::InvalidRelease);
+    }
+    if dependencies.cargo_lock_sha256 != hex(&Sha256::digest(lockfile_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("Cargo.lock"));
+    }
+    if attestation.build.build_config_sha256 != hex(&Sha256::digest(build_config_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("build configuration"));
+    }
+    if build_evidence(report, Some(&attestation.build))? == BuildEvidence::Unavailable {
+        return Err(ReleaseEvidenceError::BinaryUnavailable);
+    }
+    Ok(VerifiedRelease {
+        attestation,
+        dependencies,
+        attestation_sha256: trusted_attestation_sha256.into(),
+    })
+}
+
 impl ScanReport {
     fn new(input: &str) -> Self {
         Self {
