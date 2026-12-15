@@ -14,6 +14,15 @@ pub mod rpc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokenscope_model::{
+    Campaign, ModelError,
+    compatibility_profile::{
+        CompatibilityProfile, IssuerPolicyProfile, ObservedProfileContext, ProfileAssessment,
+        ProfileEvidence, VersionedId,
+    },
+    evidence_view::Evidence,
+    trace::PropertyEvidenceCatalog,
+};
 
 use crate::{
     classify::{AccountKind, ProgramDataInfo},
@@ -1036,4 +1045,156 @@ fn known_equal<T: Eq>(before: &MetadataValue<T>, after: &MetadataValue<T>) -> Op
         (Absent, Absent) => Some(true),
         (Observed(_), Absent) | (Absent, Observed(_)) => Some(false),
     }
+}
+
+/// Saved JSON and its expected SHA-256 from a trusted review receipt.
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewedCompatibilityJson<'a> {
+    /// Exact saved UTF-8 bytes, including newlines.
+    pub json: &'a str,
+    /// Lowercase SHA-256 supplied independently of the saved input.
+    pub sha256: &'a str,
+}
+
+impl<'a> ReviewedCompatibilityJson<'a> {
+    fn checked(self, artifact: &'static str) -> Result<&'a str, CompatibilityReportError> {
+        if hex(&Sha256::digest(self.json.as_bytes())) != self.sha256 {
+            return Err(CompatibilityReportError::DigestMismatch(artifact));
+        }
+        Ok(self.json)
+    }
+}
+
+/// Reviewed evidence inputs for a scoped compatibility report.
+#[derive(Debug, Clone, Copy)]
+pub enum SavedCompatibilityEvidence<'a> {
+    /// A full saved campaign from which Framework can derive the PROPERTY-1 catalog.
+    Campaign(ReviewedCompatibilityJson<'a>),
+    /// An explicit producer record with `profile_sha256` and `status`
+    /// (`unsupported` or `untested`) for that reviewed profile.
+    ProducerStatus(ReviewedCompatibilityJson<'a>),
+    /// No reviewed PROPERTY-1 input or producer disposition is available.
+    Unavailable,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedProducerStatus {
+    profile_sha256: String,
+    status: ProducerScopeStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProducerScopeStatus {
+    Unsupported,
+    Untested,
+}
+
+/// Opt-in report over a saved PROFILE-1 declaration and scoped evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompatibilityReport {
+    /// Exact validated PROFILE-1 declaration, including exclusions and required positions.
+    pub profile: CompatibilityProfile,
+    /// SHA-256 of the reviewed declaration bytes.
+    pub profile_sha256: String,
+    /// X27 policy profile identity used for binding.
+    pub issuer_policy_profile: VersionedId,
+    /// SHA-256 of the reviewed X27 policy profile bytes.
+    pub issuer_policy_profile_sha256: String,
+    /// SHA-256 of the reviewed campaign or explicit producer record, if supplied.
+    pub evidence_sha256: Option<String>,
+    /// Framework disposition, evidence availability and scope checks.
+    pub assessment: ProfileAssessment,
+    /// Q23 catalog derived from the reviewed campaign, when one was supplied.
+    pub catalog: Option<PropertyEvidenceCatalog>,
+}
+
+/// Invalid or unbound compatibility inputs.
+#[derive(Debug, thiserror::Error)]
+pub enum CompatibilityReportError {
+    /// Saved bytes differ from their reviewed digest.
+    #[error("{0} differs from the reviewed SHA-256")]
+    DigestMismatch(&'static str),
+    /// Framework could not validate, bind or assess the declaration or evidence.
+    #[error(transparent)]
+    Framework(#[from] ModelError),
+    /// The PROFILE-1 declaration differs from the one bound by the issuer policy.
+    #[error("profile does not match its issuer policy binding")]
+    ProfileBinding,
+    /// The producer status names different declaration bytes.
+    #[error("producer status refers to a different profile digest")]
+    ProducerProfileMismatch,
+    /// The explicit producer status could not be decoded.
+    #[error("invalid producer status: {0}")]
+    ProducerStatus(#[from] serde_json::Error),
+}
+
+/// Construct a report from saved evidence without running a scan or executing a program.
+///
+/// Obtain expected digests from reviewed receipts and supply independently observed context.
+/// PROFILE-1 owns the disposition. Its unavailable evidence remains separate from an
+/// inconclusive disposition. SCAN-V1 and AutoScan scores are separate observations.
+pub fn compatibility_report(
+    policy_source: ReviewedCompatibilityJson<'_>,
+    profile_source: ReviewedCompatibilityJson<'_>,
+    observed: &ObservedProfileContext,
+    evidence: SavedCompatibilityEvidence<'_>,
+    assessed_at: u64,
+) -> Result<CompatibilityReport, CompatibilityReportError> {
+    let policy = IssuerPolicyProfile::from_json(policy_source.checked("issuer policy profile")?)?;
+    let profile =
+        CompatibilityProfile::from_json(profile_source.checked("compatibility profile")?)?;
+    let bound = policy.bind(
+        profile.profile.clone(),
+        profile.target.clone(),
+        profile.runtime.clone(),
+    )?;
+    if bound != profile {
+        return Err(CompatibilityReportError::ProfileBinding);
+    }
+
+    let (assessment, catalog, evidence_sha256) = match evidence {
+        SavedCompatibilityEvidence::Campaign(source) => {
+            let campaign = Campaign::from_json(source.checked("campaign")?)?;
+            let assessment =
+                campaign.assess_compatibility_profile(&profile, observed, assessed_at)?;
+            (
+                assessment.assessment,
+                Some(assessment.catalog),
+                Some(source.sha256.to_owned()),
+            )
+        }
+        SavedCompatibilityEvidence::ProducerStatus(source) => {
+            let status: SavedProducerStatus =
+                serde_json::from_str(source.checked("producer status")?)?;
+            if status.profile_sha256 != profile_source.sha256 {
+                return Err(CompatibilityReportError::ProducerProfileMismatch);
+            }
+            let evidence = match status.status {
+                ProducerScopeStatus::Unsupported => ProfileEvidence::Unsupported,
+                ProducerScopeStatus::Untested => ProfileEvidence::Untested,
+            };
+            (
+                profile.assess(observed, Evidence::observed(evidence), assessed_at)?,
+                None,
+                Some(source.sha256.to_owned()),
+            )
+        }
+        SavedCompatibilityEvidence::Unavailable => (
+            profile.assess(observed, Evidence::Unavailable, assessed_at)?,
+            None,
+            None,
+        ),
+    };
+
+    Ok(CompatibilityReport {
+        profile,
+        profile_sha256: profile_source.sha256.to_owned(),
+        issuer_policy_profile: policy.profile,
+        issuer_policy_profile_sha256: policy_source.sha256.to_owned(),
+        evidence_sha256,
+        assessment,
+        catalog,
+    })
 }
