@@ -191,3 +191,78 @@ fn status_wire_spellings_are_stable() {
         );
     }
 }
+
+fn mock_build_claim(report: &ScanReport) -> tokenscope_scan::BuildAttestation {
+    tokenscope_scan::BuildAttestation {
+        address: report.address.clone().unwrap(),
+        cluster: report.cluster.unwrap(),
+        elf_sha256: report.program.as_ref().unwrap().elf_sha256.clone(),
+        source_repository: "fixture:example".into(),
+        source_revision: "1".repeat(40),
+        build_config_sha256: "2".repeat(64),
+        build_runtime: "fixture-toolchain".into(),
+    }
+}
+
+#[test]
+fn build_evidence_distinguishes_verified_observed_and_unavailable() {
+    use tokenscope_scan::build_evidence;
+
+    let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    let attestation = mock_build_claim(&profile);
+    let verified = build_evidence(&profile, Some(&attestation)).unwrap();
+    assert_eq!(
+        serde_json::to_value(verified).unwrap(),
+        json!({"status": "verified_attestation", "attestation": attestation})
+    );
+    let observed = build_evidence(&profile, None).unwrap();
+    assert_eq!(
+        serde_json::to_value(observed).unwrap(),
+        json!({"status": "observed_digest", "elf_sha256": attestation.elf_sha256})
+    );
+    let unknown = serde_json::from_str::<ScanReport>(UNKNOWN).unwrap();
+    let unavailable = build_evidence(&unknown, Some(&attestation)).unwrap();
+    assert_eq!(
+        serde_json::to_value(unavailable).unwrap(),
+        json!({"status": "unavailable"})
+    );
+    assert_eq!(
+        serde_json::to_value(profile).unwrap(),
+        serde_json::from_str::<Value>(PROFILE).unwrap()
+    );
+}
+
+#[test]
+fn build_attestation_requires_matching_target_and_binary() {
+    use tokenscope_scan::{BuildEvidenceError, build_evidence};
+
+    let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    let claim = mock_build_claim(&profile);
+    for unrelated in [
+        tokenscope_scan::BuildAttestation {
+            address: "different".into(),
+            ..claim.clone()
+        },
+        tokenscope_scan::BuildAttestation {
+            cluster: Cluster::Mainnet,
+            ..claim.clone()
+        },
+        tokenscope_scan::BuildAttestation {
+            elf_sha256: "0".repeat(64),
+            ..claim.clone()
+        },
+    ] {
+        assert_eq!(
+            build_evidence(&profile, Some(&unrelated)),
+            Err(BuildEvidenceError::SubjectMismatch)
+        );
+    }
+    let malformed = tokenscope_scan::BuildAttestation {
+        source_revision: "HEAD".into(),
+        ..claim
+    };
+    assert_eq!(
+        build_evidence(&profile, Some(&malformed)),
+        Err(BuildEvidenceError::InvalidIdentity)
+    );
+}

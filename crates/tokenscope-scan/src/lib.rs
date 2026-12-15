@@ -117,6 +117,102 @@ pub struct ScanReport {
     pub rpc_errors: Vec<String>,
 }
 
+/// Source and build claims from a caller-authenticated attestation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildAttestation {
+    /// Scanned program address.
+    pub address: String,
+    /// Scanned cluster.
+    pub cluster: Cluster,
+    /// SHA-256 using the same trailing-zero normalization as `ProgramProfile`.
+    pub elf_sha256: String,
+    /// Source repository identifier.
+    pub source_repository: String,
+    /// Full Git commit of the source.
+    pub source_revision: String,
+    /// SHA-256 of the recorded build configuration bytes.
+    pub build_config_sha256: String,
+    /// Recorded toolchain and build runtime identity.
+    pub build_runtime: String,
+}
+
+/// Read-only build evidence carried alongside a saved ScanReport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BuildEvidence {
+    /// No usable program digest in the report.
+    Unavailable,
+    /// The report contains a digest without an authenticated build claim.
+    ObservedDigest {
+        /// SHA-256 of the profiled binary.
+        elf_sha256: String,
+    },
+    /// The authenticated claim matches the report's target and binary digest.
+    VerifiedAttestation {
+        /// Matched claim.
+        attestation: BuildAttestation,
+    },
+}
+
+/// Why a build claim could not establish identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BuildEvidenceError {
+    /// A claim omitted required build identity or used a malformed identifier.
+    #[error("invalid build identity")]
+    InvalidIdentity,
+    /// The saved target or binary differs from the claim.
+    #[error("attestation target or binary differs from the report")]
+    SubjectMismatch,
+}
+
+/// Match a caller-authenticated build claim against an independently obtained report.
+///
+/// The caller establishes trust in the claim and report before passing them here.
+/// `None` records missing attestation evidence.
+pub fn build_evidence(
+    report: &ScanReport,
+    authenticated_attestation: Option<&BuildAttestation>,
+) -> Result<BuildEvidence, BuildEvidenceError> {
+    let Some(profile) = report
+        .program
+        .as_ref()
+        .filter(|profile| report.status == ScanStatus::Program && is_hex(&profile.elf_sha256, 64))
+    else {
+        return Ok(BuildEvidence::Unavailable);
+    };
+    let Some(attestation) = authenticated_attestation else {
+        return Ok(BuildEvidence::ObservedDigest {
+            elf_sha256: profile.elf_sha256.clone(),
+        });
+    };
+    if !is_hex(&attestation.source_revision, 40)
+        || !is_hex(&attestation.build_config_sha256, 64)
+        || !is_hex(&attestation.elf_sha256, 64)
+        || attestation.source_repository.trim().is_empty()
+        || attestation.build_runtime.trim().is_empty()
+        || attestation.address.trim().is_empty()
+    {
+        return Err(BuildEvidenceError::InvalidIdentity);
+    }
+    if report.address.as_deref() != Some(attestation.address.as_str())
+        || report.cluster != Some(attestation.cluster)
+        || profile.elf_sha256 != attestation.elf_sha256
+    {
+        return Err(BuildEvidenceError::SubjectMismatch);
+    }
+    Ok(BuildEvidence::VerifiedAttestation {
+        attestation: attestation.clone(),
+    })
+}
+
+fn is_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 impl ScanReport {
     fn new(input: &str) -> Self {
         Self {
