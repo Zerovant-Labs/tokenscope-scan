@@ -20,3 +20,32 @@ The scanner shares its adapter and executor types with the pinned
 [TokenScope Framework](https://github.com/Zerovant-Labs/tokenscope-framework).
 The HTTP contract and CLI install instructions live in the
 [TokenScope product](https://github.com/Zerovant-Labs/tokenscope).
+
+## SCAN-V1 metadata
+
+Scan serializes optional fields with JSON `null`. Older saved input can omit an optional field. Preserve the distinction in raw JSON when importing it. Both forms decode to Rust `None`, so a typed round trip loses evidence of omission. A missing historical value is unknown. Interpret a present null using the stage reached, loader and diagnostics.
+
+| ScanReport field | Meaning and limits |
+| --- | --- |
+| `input`, `address` | Trimmed input and resolved base58 address. Invalid input leaves the address null. Resolving a ProgramData address to its program preserves the original input. |
+| `status`, `summary` | Machine outcome and human-readable explanation. The six strings are `program`, `invalid_input`, `not_found`, `not_a_program`, `builtin` and `rpc_error`. A profiled program may still lack executable comparison evidence. |
+| `cluster_hint`, `cluster` | Hint parsed from input and selected observation cluster. An option can override the hint. An unresolved scan can have a null cluster. |
+| `found_on` | Encountered accounts, each with a cluster and classified kind. Lookup stops at the first scannable program. Omitted clusters can be unqueried or unavailable. |
+| `known_name`, `input_error` | Optional local address label and structured parsing error, respectively. A label can exist before any RPC observation. |
+| `program` | Static profile when byte extraction succeeded. Null means no profile is available. |
+| `idl`, `idl_note` | Optional IDL summary and explanation. A successful empty account lookup records absence. Lookup or decoding errors leave IDL contents unknown. A provided fallback is identified in the note. |
+| `notes`, `autoscan` | Human observations and optional comparison report. A null report supplies no comparison evidence. |
+| `rpc_errors` | Resolution diagnostics. ProgramData fetch errors can appear in the summary and IDL errors in the IDL note. An empty list alone cannot establish successful retrieval. |
+
+| ProgramProfile field | Meaning and limits |
+| --- | --- |
+| `loader`, `programdata` | Observed program owner and optional linked ProgramData address. A legacy loader stores bytes directly, so the address is null. |
+| `deploy_slot` | Slot decoded from loader metadata when available. Null leaves deployment time unknown. |
+| `upgradeable`, `upgrade_authority` | True when a decoded authority is present. A decoded empty authority records absence. Missing loader metadata also produces false/null, so interpret these fields with the loader and slot. |
+| `elf_size`, `elf_sha256` | Length and lowercase SHA-256 of extracted bytes after removing trailing zeroes. These identify observed bytes. Source and build identity require separate evidence. |
+| `sbpf_version` | Little-endian ELF header flags when the trimmed bytes contain the magic and flag word. Null means unavailable. |
+| `references_token_2022`, `references_spl_token`, `references_associated_token` | Whether the scanner recognized each key in the inspected bytes. False records absence of a recognized pattern. Runtime token support remains unknown. |
+| `anchor_framework` | Whether the bytes contain the AnchorError marker. |
+| `loads_in_svm`, `load_error` | True records a successful local load. An error describes malformed bytes or a load failure. Profile-only ELF input yields false/null because loading was skipped. |
+
+For example, restrict a mock account source to devnet. Returning an account records an observation in `found_on`. Returning `Ok(None)` yields `not_found` for that lookup. Returning an error with detail `mock timeout` yields `rpc_error`, an empty `found_on`, a null `program` and `rpc_errors: ["devnet RPC: mock timeout"]`. Account presence is unknown after the timeout. With several clusters, a mixture of empty results and errors can yield `not_found` with partial coverage.
