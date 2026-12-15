@@ -1,0 +1,19 @@
+{
+  "input": "11111111111111111111111111111112",
+  "status": "rpc_error",
+  "summary": "could not reach the Solana RPC endpoints",
+  "address": "11111111111111111111111111111112",
+  "cluster_hint": null,
+  "cluster": null,
+  "found_on": [],
+  "known_name": null,
+  "input_error": null,
+  "program": null,
+  "idl": null,
+  "idl_note": null,
+  "notes": [],
+  "autoscan": null,
+  "rpc_errors": [
+    "devnet RPC: mock timeout"
+  ]
+}

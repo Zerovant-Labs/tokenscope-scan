@@ -1,0 +1,22 @@
+{
+  "fixture_version": 1,
+  "schema": "SCAN-V1",
+  "producer_revision": "576e302560d86db65cdab819092ed42b51bb1ef1",
+  "samples": [
+    {
+      "file": "profile.json",
+      "sha256": "f08a9721081e70adf904daedbaacedff2eb4746544ea84206d2009f638314017",
+      "meaning": "A mock legacy account was profiled with SVM loading skipped. An empty IDL lookup records absence."
+    },
+    {
+      "file": "unknown.json",
+      "sha256": "e8c14be9c27e5239a03fd5603dedcf78f95e734ace4de1f20b4808839efd98c1",
+      "meaning": "The sole mocked devnet lookup timed out. Account presence is unknown and a profile is unavailable."
+    },
+    {
+      "file": "unscored.json",
+      "sha256": "1e5f8b429214b3df763949753567431d7f1283ff6cdf3a0d1ba69a21f9feb177",
+      "meaning": "Constructed report using owned forwarder fixture bytes and a synthetic IDL. SVM load and fee outcomes are mocked. Rejection is informational and a prefix failure leaves the next instruction inconclusive."
+    }
+  ]
+}
