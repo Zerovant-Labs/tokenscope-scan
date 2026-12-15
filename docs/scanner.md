@@ -49,3 +49,17 @@ Scan serializes optional fields with JSON `null`. Older saved input can omit an 
 | `loads_in_svm`, `load_error` | True records a successful local load. An error describes malformed bytes or a load failure. Profile-only ELF input yields false/null because loading was skipped. |
 
 For example, restrict a mock account source to devnet. Returning an account records an observation in `found_on`. Returning `Ok(None)` yields `not_found` for that lookup. Returning an error with detail `mock timeout` yields `rpc_error`, an empty `found_on`, a null `program` and `rpc_errors: ["devnet RPC: mock timeout"]`. Account presence is unknown after the timeout. With several clusters, a mixture of empty results and errors can yield `not_found` with partial coverage.
+
+## Interpreting AutoScan results
+
+Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path`, `not_reached` and `not_reached_reasons`. Coverage depends on the supported IDL or recognized layout, reachable instructions, account setup and available mints. Each check names one instruction and fee mint. The existing comparison uses a plain path and a 2% transfer-fee configuration.
+
+| Check outcome | Interpretation | Eligible for a score |
+| --- | --- | --- |
+| `ok` | The recorded comparison completed without a new mismatch finding for this path. | Yes |
+| `mismatch` | Observed accounting differed under the fee configuration. | Yes |
+| `reverted` | The producer recorded a failure in the fee configuration. Read the associated finding when present. | Yes |
+| `rejected` | A program error was classified as refusal of the fee mint. The corresponding note is informational. | No |
+| `prefix-reverted` | An earlier step failed. The target instruction's fee result is inconclusive. | No |
+
+The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.

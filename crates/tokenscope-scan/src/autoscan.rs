@@ -36,7 +36,7 @@ use crate::{
 pub struct AutoscanFinding {
     /// Rule identifier.
     pub rule_id: String,
-    /// `error` or `warning`.
+    /// `error`, `warning` or informational `note`.
     pub severity: String,
     /// Instruction the finding is about.
     pub instruction: String,
@@ -54,7 +54,7 @@ pub struct CheckRecord {
     /// Mint that charged the fee.
     pub fee_mint: String,
     /// `ok`, `reverted` (Token-2022 or runtime failure), `rejected` (the program's own error) or
-    /// `mismatch` (accounting ignores the fee).
+    /// `mismatch` (observed accounting difference). `prefix-reverted` leaves the target inconclusive.
     pub outcome: String,
 }
 
@@ -79,8 +79,8 @@ pub struct AutoscanReport {
     pub checks: Vec<CheckRecord>,
     /// Findings.
     pub findings: Vec<AutoscanFinding>,
-    /// 0-100 score: 100 minus 25 per error and 10 per warning; `None` when nothing could be
-    /// checked.
+    /// Scoped fee score, available only for an `ok`, `mismatch` or `reverted` comparison.
+    /// Starts at 100 and deducts 25 per error and 10 per warning, flooring at zero.
     pub score: Option<u8>,
 }
 
