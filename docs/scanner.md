@@ -75,3 +75,32 @@ The [manifest](../fixtures/responses/manifest.json) identifies the scanner sourc
 | [Unscored](../fixtures/responses/unscored.json) | Constructed consumer example with a synthetic IDL, load result and fee records. A rejected check has an informational finding. A prefix failure leaves the later check inconclusive. Both preserve a null score. |
 
 All addresses and cluster labels describe local mock inputs. The unscored example borrows static bytes from the pinned Framework forwarder fixture. Its comparison records illustrate the wire contract and supply no behavioral evidence about that fixture.
+
+## Scan dependency advisory review
+
+Scan reviews its standalone `Cargo.lock` on lockfile changes and before release handoff. Use a fresh [RustSec advisory snapshot](https://github.com/RustSec/advisory-db) and record its commit, the Scan commit, the lockfile SHA-256 and the [cargo-audit](https://github.com/RustSec/rustsec/blob/main/cargo-audit/README.md) version. Save the full result for review, including warnings and the exit status.
+
+```sh
+git -C "$advisory_db" rev-parse HEAD
+shasum -a 256 Cargo.lock
+cargo audit --version
+cargo audit --file Cargo.lock --db "$advisory_db" --no-fetch --json
+```
+
+Use `cargo tree --locked -i package@version` to attribute each applicable advisory to its Scan dependency path. Record affected versions, available fixes, reachability evidence or uncertainty, the remediation owner and any proposed review date. Keep unresolved items visible in the COMPOSE-1 handoff to Master O21. An exception requires Scan-specific justification and owner approval with an expiry. The RustSec check covers the supported advisory database and locked registry packages. Review the pinned Framework Git source and composed product dependencies through their respective owners.
+
+The initial review used cargo-audit 0.23.0, RustSec snapshot
+`e38d1f9528843c0beafa140dfd9f646e74728dec` and Scan lock SHA-256
+`7cc1201725f16a12d683a8d7038267987fc089bbcfefeea60883f50db3c6a124`.
+The unfiltered lockfile check exited 1 with two vulnerability records and four
+unmaintained packages. No exceptions were applied.
+
+| Advisory | Locked package and observed dependency path | Residual review |
+| --- | --- | --- |
+| [RUSTSEC-2026-0387](https://rustsec.org/advisories/RUSTSEC-2026-0387.html) | `crypto-bigint 0.5.5` via `elliptic-curve`, `k256` and Solana signature recovery | Fixed in 0.7.6 or later. Timing exposure depends on operations and target CPU. Scan reachability remains unverified. |
+| [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html) | `curve25519-dalek 4.1.3` via `solana-address` and `solana-curve25519` | Fixed in 5.1.0 or later. Advisory scope is the x86-64 AVX-512 backend. Release backend and affected operation reachability remain unverified. |
+| RUSTSEC-2025-0141, RUSTSEC-2024-0388, RUSTSEC-2025-0161, RUSTSEC-2024-0436 | `bincode 1.3.3`, `derivative 2.2.0`, `libsecp256k1 0.7.2`, `paste 1.0.15` in the locked runtime and build graph | Track maintenance status and supported replacements with the dependency owners. |
+
+Scan owns follow-up review of compatible upgrades. Master O21 receives the
+residual risks for composition and release review. The transitive version
+upgrades require a separate reviewed dependency change.
