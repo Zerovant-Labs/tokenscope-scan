@@ -63,3 +63,15 @@ Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path
 | `prefix-reverted` | An earlier step failed. The target instruction's fee result is inconclusive. | No |
 
 The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.
+
+## SCAN-V1 sample set 1
+
+The [manifest](../fixtures/responses/manifest.json) identifies the scanner source revision, schema, expected meaning and SHA-256 of each complete JSON file, including its final newline. The samples are bare ScanReport payloads. Master owns the HTTP envelope.
+
+| Sample | Expected interpretation |
+| --- | --- |
+| [Profile](../fixtures/responses/profile.json) | A profile-only mock returned padded bytes and no IDL account. Loading was skipped. |
+| [Unknown](../fixtures/responses/unknown.json) | The mock RPC timed out. Presence remains unknown. |
+| [Unscored](../fixtures/responses/unscored.json) | Constructed consumer example with a synthetic IDL, load result and fee records. A rejected check has an informational finding. A prefix failure leaves the later check inconclusive. Both preserve a null score. |
+
+All addresses and cluster labels describe local mock inputs. The unscored example borrows static bytes from the pinned Framework forwarder fixture. Its comparison records illustrate the wire contract and supply no behavioral evidence about that fixture.

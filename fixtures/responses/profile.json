@@ -1,0 +1,43 @@
+{
+  "input": "11111111111111111111111111111112",
+  "status": "program",
+  "summary": "program on devnet (10 bytes, immutable)",
+  "address": "11111111111111111111111111111112",
+  "cluster_hint": null,
+  "cluster": "devnet",
+  "found_on": [
+    {
+      "cluster": "devnet",
+      "kind": {
+        "kind": "legacy_program",
+        "loader": "BPFLoader2111111111111111111111111111111111"
+      }
+    }
+  ],
+  "known_name": null,
+  "input_error": null,
+  "program": {
+    "loader": "BPFLoader2111111111111111111111111111111111",
+    "programdata": null,
+    "deploy_slot": null,
+    "upgradeable": false,
+    "upgrade_authority": null,
+    "elf_size": 10,
+    "elf_sha256": "76afa315ed6cf60240bb7b09a5c1e647e52706d9ce2d271862456e67a819685c",
+    "sbpf_version": null,
+    "references_token_2022": false,
+    "references_spl_token": false,
+    "references_associated_token": false,
+    "anchor_framework": false,
+    "loads_in_svm": false,
+    "load_error": null
+  },
+  "idl": null,
+  "idl_note": "no Anchor IDL published on-chain",
+  "notes": [
+    "immutable: no upgrade authority",
+    "bytecode references neither token program directly (it may take the token program as an account)"
+  ],
+  "autoscan": null,
+  "rpc_errors": []
+}
