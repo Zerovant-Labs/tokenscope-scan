@@ -117,6 +117,204 @@ pub struct ScanReport {
     pub rpc_errors: Vec<String>,
 }
 
+/// Source and build claims from a caller-authenticated attestation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildAttestation {
+    /// Scanned program address.
+    pub address: String,
+    /// Scanned cluster.
+    pub cluster: Cluster,
+    /// SHA-256 using the same trailing-zero normalization as `ProgramProfile`.
+    pub elf_sha256: String,
+    /// Source repository identifier.
+    pub source_repository: String,
+    /// Full Git commit of the source.
+    pub source_revision: String,
+    /// SHA-256 of the recorded build configuration bytes.
+    pub build_config_sha256: String,
+    /// Recorded toolchain and build runtime identity.
+    pub build_runtime: String,
+}
+
+/// Read-only build evidence carried alongside a saved ScanReport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BuildEvidence {
+    /// No usable program digest in the report.
+    Unavailable,
+    /// The report contains a digest without an authenticated build claim.
+    ObservedDigest {
+        /// SHA-256 of the profiled binary.
+        elf_sha256: String,
+    },
+    /// The authenticated claim matches the report's target and binary digest.
+    VerifiedAttestation {
+        /// Matched claim.
+        attestation: BuildAttestation,
+    },
+}
+
+/// Why a build claim could not establish identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BuildEvidenceError {
+    /// A claim omitted required build identity or used a malformed identifier.
+    #[error("invalid build identity")]
+    InvalidIdentity,
+    /// The saved target or binary differs from the claim.
+    #[error("attestation target or binary differs from the report")]
+    SubjectMismatch,
+}
+
+/// Match a caller-authenticated build claim against an independently obtained report.
+///
+/// The caller establishes trust in the claim and report before passing them here.
+/// `None` records missing attestation evidence.
+pub fn build_evidence(
+    report: &ScanReport,
+    authenticated_attestation: Option<&BuildAttestation>,
+) -> Result<BuildEvidence, BuildEvidenceError> {
+    let Some(profile) = report
+        .program
+        .as_ref()
+        .filter(|profile| report.status == ScanStatus::Program && is_hex(&profile.elf_sha256, 64))
+    else {
+        return Ok(BuildEvidence::Unavailable);
+    };
+    let Some(attestation) = authenticated_attestation else {
+        return Ok(BuildEvidence::ObservedDigest {
+            elf_sha256: profile.elf_sha256.clone(),
+        });
+    };
+    if !is_hex(&attestation.source_revision, 40)
+        || !is_hex(&attestation.build_config_sha256, 64)
+        || !is_hex(&attestation.elf_sha256, 64)
+        || attestation.source_repository.trim().is_empty()
+        || attestation.build_runtime.trim().is_empty()
+        || attestation.address.trim().is_empty()
+    {
+        return Err(BuildEvidenceError::InvalidIdentity);
+    }
+    if report.address.as_deref() != Some(attestation.address.as_str())
+        || report.cluster != Some(attestation.cluster)
+        || profile.elf_sha256 != attestation.elf_sha256
+    {
+        return Err(BuildEvidenceError::SubjectMismatch);
+    }
+    Ok(BuildEvidence::VerifiedAttestation {
+        attestation: attestation.clone(),
+    })
+}
+
+fn is_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Versioned identity of the dependency inputs declared by a release.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DependencyManifest {
+    /// Dependency manifest schema. The verifier accepts version 1.
+    pub schema_version: u32,
+    /// SHA-256 of the exact build lockfile bytes.
+    pub cargo_lock_sha256: String,
+    /// Declared full Git revision of the Framework dependency.
+    pub framework_revision: String,
+}
+
+/// Release claim binding the build and its dependency manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseAttestation {
+    /// Attestation schema. The verifier accepts version 1.
+    pub schema_version: u32,
+    /// Release identifier in the trusted publisher's namespace.
+    pub release: String,
+    /// Source-to-binary identity claim.
+    pub build: BuildAttestation,
+    /// SHA-256 of the exact dependency manifest bytes.
+    pub dependency_manifest_sha256: String,
+}
+
+/// The authenticated release, manifest and digest checked against local inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VerifiedRelease {
+    /// Release claim matched to the saved ScanReport.
+    pub attestation: ReleaseAttestation,
+    /// Dependency manifest matched to the supplied lockfile.
+    pub dependencies: DependencyManifest,
+    /// Out-of-band digest used to authenticate the attestation.
+    pub attestation_sha256: String,
+}
+
+/// Reason the local release evidence was insufficient.
+#[derive(Debug, thiserror::Error)]
+pub enum ReleaseEvidenceError {
+    /// The external trust anchor did not match the attestation bytes.
+    #[error("release attestation digest differs from the trusted digest")]
+    AttestationDigest,
+    /// JSON did not match the supported shape.
+    #[error("invalid release evidence JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// Schema versions or required release fields were invalid.
+    #[error("unsupported release evidence version or invalid release identity")]
+    InvalidRelease,
+    /// A supplied artifact did not match its authenticated digest.
+    #[error("{0} digest differs from the release evidence")]
+    ArtifactDigest(&'static str),
+    /// The saved report contained no usable program digest.
+    #[error("binary evidence unavailable")]
+    BinaryUnavailable,
+    /// Source-to-binary claim failed validation.
+    #[error(transparent)]
+    Build(#[from] BuildEvidenceError),
+}
+
+/// Verify release evidence from local bytes and an independently trusted SHA-256 pin.
+///
+/// Obtain the pin from an authenticated owner channel. The verifier checks the supplied
+/// lockfile and build configuration bytes and returns the publisher's Framework declaration.
+pub fn verify_release_evidence(
+    report: &ScanReport,
+    trusted_attestation_sha256: &str,
+    attestation_bytes: &[u8],
+    dependency_manifest_bytes: &[u8],
+    lockfile_bytes: &[u8],
+    build_config_bytes: &[u8],
+) -> Result<VerifiedRelease, ReleaseEvidenceError> {
+    if trusted_attestation_sha256 != hex(&Sha256::digest(attestation_bytes)) {
+        return Err(ReleaseEvidenceError::AttestationDigest);
+    }
+    let attestation: ReleaseAttestation = serde_json::from_slice(attestation_bytes)?;
+    if attestation.schema_version != 1 || attestation.release.trim().is_empty() {
+        return Err(ReleaseEvidenceError::InvalidRelease);
+    }
+    if attestation.dependency_manifest_sha256 != hex(&Sha256::digest(dependency_manifest_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("dependency manifest"));
+    }
+    let dependencies: DependencyManifest = serde_json::from_slice(dependency_manifest_bytes)?;
+    if dependencies.schema_version != 1 || !is_hex(&dependencies.framework_revision, 40) {
+        return Err(ReleaseEvidenceError::InvalidRelease);
+    }
+    if dependencies.cargo_lock_sha256 != hex(&Sha256::digest(lockfile_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("Cargo.lock"));
+    }
+    if attestation.build.build_config_sha256 != hex(&Sha256::digest(build_config_bytes)) {
+        return Err(ReleaseEvidenceError::ArtifactDigest("build configuration"));
+    }
+    if build_evidence(report, Some(&attestation.build))? == BuildEvidence::Unavailable {
+        return Err(ReleaseEvidenceError::BinaryUnavailable);
+    }
+    Ok(VerifiedRelease {
+        attestation,
+        dependencies,
+        attestation_sha256: trusted_attestation_sha256.into(),
+    })
+}
+
 impl ScanReport {
     fn new(input: &str) -> Self {
         Self {
