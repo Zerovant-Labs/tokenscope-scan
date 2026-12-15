@@ -50,6 +50,28 @@ Scan serializes optional fields with JSON `null`. Older saved input can omit an 
 
 For example, restrict a mock account source to devnet. Returning an account records an observation in `found_on`. Returning `Ok(None)` yields `not_found` for that lookup. Returning an error with detail `mock timeout` yields `rpc_error`, an empty `found_on`, a null `program` and `rpc_errors: ["devnet RPC: mock timeout"]`. Account presence is unknown after the timeout. With several clusters, a mixture of empty results and errors can yield `not_found` with partial coverage.
 
+## Saved metadata changes
+
+`compare_program_metadata` compares two saved observations for the same
+program and cluster in strictly increasing finalized context-slot order. Supply
+snapshots from the same configuration scope. The record includes both
+snapshots and identifies changes to the loader, deploy slot, binary digest,
+authority or configuration. Compare explicit absence with observed values.
+Treat unavailable and unknown evidence as indeterminate.
+
+A known change makes the prior report stale even when other fields are
+indeterminate. With no known change, indeterminate evidence leaves freshness
+unknown. Pass along the recorded freshness on later comparisons so a stale
+report stays stale and a gap stays visible until a new report is accepted.
+Freshness applies only to the tracked metadata. The original SCAN-V1 report
+and its comparison results remain available as saved.
+
+Local acceptance uses mocked metadata and owned fixture data. Live collection,
+configuration scope approval, persistence and delivery of change records,
+and Web subscription integration are pending. Any future retest requires human
+approval. The comparison API consumes saved observations and emits a record
+without contacting RPC or executing a retest.
+
 ## Interpreting AutoScan results
 
 Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path`, `not_reached` and `not_reached_reasons`. Coverage depends on the supported IDL or recognized layout, reachable instructions, account setup and available mints. Each check names one instruction and fee mint. The existing comparison uses a plain path and a 2% transfer-fee configuration.

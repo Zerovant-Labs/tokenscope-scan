@@ -18,6 +18,120 @@ const UNKNOWN: &str = include_str!("../../../fixtures/responses/unknown.json");
 const UNSCORED: &str = include_str!("../../../fixtures/responses/unscored.json");
 const MANIFEST: &str = include_str!("../../../fixtures/responses/manifest.json");
 
+fn program_observation() -> tokenscope_scan::ProgramObservation {
+    use tokenscope_scan::{MetadataValue::*, ProgramObservation};
+
+    let saved: ScanReport = serde_json::from_str(PROFILE).unwrap();
+    let program = saved.program.unwrap();
+    ProgramObservation {
+        address: saved.address.unwrap(),
+        cluster: saved.cluster.unwrap(),
+        observed_slot: 100,
+        loader: Observed(program.loader),
+        deploy_slot: Absent,
+        elf_sha256: Observed(program.elf_sha256),
+        upgrade_authority: Absent,
+        configuration_scope: "fixture:config-v1".into(),
+        configuration_sha256: Observed(format!("{:x}", Sha256::digest(b"fixture config"))),
+    }
+}
+
+#[test]
+fn metadata_changes_stale_the_saved_report_even_with_gaps() {
+    use tokenscope_scan::{
+        MetadataField::*, MetadataValue::*, ReportFreshness, compare_program_metadata,
+    };
+
+    let previous = program_observation();
+    let mut current = previous.clone();
+    current.observed_slot += 1;
+    current.elf_sha256 = Observed(format!("{:x}", Sha256::digest(b"new fixture program")));
+    current.upgrade_authority = Observed(ADDRESS.into());
+    current.configuration_sha256 = Observed(format!("{:x}", Sha256::digest(b"new fixture config")));
+    current.deploy_slot = Observed(100);
+    current.loader = Unavailable;
+    let record =
+        compare_program_metadata(previous.clone(), current.clone(), ReportFreshness::Current)
+            .unwrap();
+    assert_eq!(
+        record.changed,
+        [DeploySlot, ElfSha256, UpgradeAuthority, ConfigurationSha256]
+    );
+    assert_eq!(record.indeterminate, [Loader]);
+    assert_eq!(record.report_freshness, ReportFreshness::Stale);
+    let json = serde_json::to_value(&record).unwrap();
+    assert_eq!(json["report_freshness"], "stale");
+    assert_eq!(
+        json["previous"]["upgrade_authority"],
+        json!({"state":"absent"})
+    );
+    assert_eq!(json["current"]["loader"], json!({"state":"unavailable"}));
+    let mut reverted = previous;
+    reverted.observed_slot = 102;
+    let record = compare_program_metadata(current, reverted, record.report_freshness).unwrap();
+    assert_eq!(record.report_freshness, ReportFreshness::Stale);
+}
+
+#[test]
+fn metadata_gaps_preserve_uncertainty_through_later_matches() {
+    use tokenscope_scan::{
+        MetadataField, MetadataValue::*, ReportFreshness, compare_program_metadata,
+    };
+
+    let first = program_observation();
+    let mut later = first.clone();
+    later.observed_slot += 1;
+    let equal =
+        compare_program_metadata(first.clone(), later.clone(), ReportFreshness::Current).unwrap();
+    assert!(equal.changed.is_empty());
+    assert!(equal.indeterminate.is_empty());
+    assert_eq!(equal.report_freshness, ReportFreshness::Current);
+
+    later.upgrade_authority = Unknown;
+    let gap = compare_program_metadata(first.clone(), later, ReportFreshness::Current).unwrap();
+    assert!(gap.changed.is_empty());
+    assert_eq!(gap.indeterminate, [MetadataField::UpgradeAuthority]);
+    assert_eq!(gap.report_freshness, ReportFreshness::Unknown);
+
+    let mut restored = first.clone();
+    restored.observed_slot += 2;
+    let mut confirmed = restored.clone();
+    confirmed.observed_slot += 1;
+    let equal = compare_program_metadata(restored, confirmed, gap.report_freshness).unwrap();
+    assert_eq!(equal.report_freshness, ReportFreshness::Unknown);
+}
+
+#[test]
+fn metadata_change_records_require_matching_scope_and_newer_context() {
+    use tokenscope_scan::{MetadataComparisonError, ReportFreshness, compare_program_metadata};
+
+    let previous = program_observation();
+    let compare =
+        |current| compare_program_metadata(previous.clone(), current, ReportFreshness::Current);
+    let mut current = previous.clone();
+    assert_eq!(
+        compare(current.clone()),
+        Err(MetadataComparisonError::InvalidOrder)
+    );
+    current.observed_slot -= 1;
+    assert_eq!(
+        compare(current.clone()),
+        Err(MetadataComparisonError::InvalidOrder)
+    );
+    current.observed_slot += 2;
+    current.cluster = Cluster::Testnet;
+    assert_eq!(
+        compare(current.clone()),
+        Err(MetadataComparisonError::TargetMismatch)
+    );
+    current.cluster = previous.cluster;
+    current.configuration_scope = "fixture:other-config".into();
+    assert_eq!(
+        compare(current),
+        Err(MetadataComparisonError::ConfigurationScopeMismatch)
+    );
+}
+
 struct Source<F>(F);
 
 impl<F> AccountSource for Source<F>
