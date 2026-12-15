@@ -865,3 +865,175 @@ pub fn render_text(r: &ScanReport) -> String {
     }
     o
 }
+
+/// Availability of one field in a saved metadata observation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "value", rename_all = "snake_case")]
+pub enum MetadataValue<T> {
+    /// The source reported this value.
+    Observed(T),
+    /// A successful observation established absence.
+    Absent,
+    /// The observation failed or the source could not supply the field.
+    Unavailable,
+    /// The record lacks a reliable observation for this field.
+    Unknown,
+}
+
+/// Metadata captured together for one target and finalized observation slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramObservation {
+    /// Canonical base58 program address.
+    pub address: String,
+    /// Cluster on which the records were observed.
+    pub cluster: Cluster,
+    /// Finalized source context slot, distinct from the program's deploy slot.
+    pub observed_slot: u64,
+    /// Observed account owner.
+    pub loader: MetadataValue<String>,
+    /// Last deployment slot when recorded by the loader.
+    pub deploy_slot: MetadataValue<u64>,
+    /// Canonical SCAN-V1 digest of the program bytes.
+    pub elf_sha256: MetadataValue<String>,
+    /// Upgrade authority under the decoded loader metadata.
+    pub upgrade_authority: MetadataValue<String>,
+    /// Stable identifier for the caller-defined configuration scope.
+    pub configuration_scope: String,
+    /// SHA-256 of bytes within that configuration scope.
+    pub configuration_sha256: MetadataValue<String>,
+}
+
+/// Tracked field whose observations can be compared independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataField {
+    /// Account owner.
+    Loader,
+    /// Last deployment slot.
+    DeploySlot,
+    /// Program binary digest.
+    ElfSha256,
+    /// Decoded authority.
+    UpgradeAuthority,
+    /// Configuration digest.
+    ConfigurationSha256,
+}
+
+/// Freshness of a saved report within the compared metadata scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportFreshness {
+    /// All tracked observations compared so far agree.
+    Current,
+    /// At least one comparison was indeterminate.
+    Unknown,
+    /// A tracked observation changed since the report.
+    Stale,
+}
+
+/// Evidence from comparing two saved metadata observations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataChangeRecord {
+    /// Earlier observation and its evidence.
+    pub previous: ProgramObservation,
+    /// Later observation and its evidence.
+    pub current: ProgramObservation,
+    /// Fields where two known states differ.
+    pub changed: Vec<MetadataField>,
+    /// Fields that could not be compared.
+    pub indeterminate: Vec<MetadataField>,
+    /// Freshness after applying the new evidence to the saved report.
+    pub report_freshness: ReportFreshness,
+}
+
+/// Why two snapshots could not be compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MetadataComparisonError {
+    /// The address or cluster differs between the snapshots.
+    #[error("metadata observations are for different targets")]
+    TargetMismatch,
+    /// The snapshots describe different or unspecified configuration scopes.
+    #[error("metadata observations have incompatible configuration scopes")]
+    ConfigurationScopeMismatch,
+    /// The later snapshot must have a strictly greater context slot.
+    #[error("metadata observations are not in increasing slot order")]
+    InvalidOrder,
+}
+
+/// Compare saved observations of the same target from the same configuration scope.
+///
+/// Pass the saved report's current freshness when advancing its most recent observation.
+/// A stale report stays stale until the caller accepts a new saved report.
+pub fn compare_program_metadata(
+    previous: ProgramObservation,
+    current: ProgramObservation,
+    prior_freshness: ReportFreshness,
+) -> Result<MetadataChangeRecord, MetadataComparisonError> {
+    if previous.address != current.address || previous.cluster != current.cluster {
+        return Err(MetadataComparisonError::TargetMismatch);
+    }
+    if previous.configuration_scope != current.configuration_scope
+        || previous.configuration_scope.trim().is_empty()
+    {
+        return Err(MetadataComparisonError::ConfigurationScopeMismatch);
+    }
+    if previous.observed_slot >= current.observed_slot {
+        return Err(MetadataComparisonError::InvalidOrder);
+    }
+
+    let mut record = MetadataChangeRecord {
+        previous,
+        current,
+        changed: Vec::new(),
+        indeterminate: Vec::new(),
+        report_freshness: prior_freshness,
+    };
+    let mut compare = |field, equal| match equal {
+        Some(false) => record.changed.push(field),
+        None => record.indeterminate.push(field),
+        Some(true) => {}
+    };
+    let before = &record.previous;
+    let after = &record.current;
+    compare(
+        MetadataField::Loader,
+        known_equal(&before.loader, &after.loader),
+    );
+    compare(
+        MetadataField::DeploySlot,
+        known_equal(&before.deploy_slot, &after.deploy_slot),
+    );
+    compare(
+        MetadataField::ElfSha256,
+        known_equal(&before.elf_sha256, &after.elf_sha256),
+    );
+    compare(
+        MetadataField::UpgradeAuthority,
+        known_equal(&before.upgrade_authority, &after.upgrade_authority),
+    );
+    compare(
+        MetadataField::ConfigurationSha256,
+        known_equal(&before.configuration_sha256, &after.configuration_sha256),
+    );
+
+    let freshness = if !record.changed.is_empty() {
+        ReportFreshness::Stale
+    } else if !record.indeterminate.is_empty() {
+        ReportFreshness::Unknown
+    } else {
+        ReportFreshness::Current
+    };
+    record.report_freshness = prior_freshness.max(freshness);
+    Ok(record)
+}
+
+fn known_equal<T: Eq>(before: &MetadataValue<T>, after: &MetadataValue<T>) -> Option<bool> {
+    use MetadataValue::{Absent, Observed, Unavailable, Unknown};
+
+    match (before, after) {
+        (Unavailable | Unknown, _) | (_, Unavailable | Unknown) => None,
+        (Observed(before), Observed(after)) => Some(before == after),
+        (Absent, Absent) => Some(true),
+        (Observed(_), Absent) | (Absent, Observed(_)) => Some(false),
+    }
+}
