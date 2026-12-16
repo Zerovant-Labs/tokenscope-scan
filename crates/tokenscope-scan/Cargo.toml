@@ -16,9 +16,9 @@ serde_json.workspace = true
 sha2.workspace = true
 solana-pubkey = { version = "4.1", features = ["curve25519", "sha2"] }
 thiserror.workspace = true
-tokenscope-adapter = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "df4d6e09471a72a64b0621bd55d1bf4a126cff58" }
-tokenscope-executor = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "df4d6e09471a72a64b0621bd55d1bf4a126cff58" }
-tokenscope-model = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "df4d6e09471a72a64b0621bd55d1bf4a126cff58" }
+tokenscope-adapter = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "2f14789c5fb161cd155032805d57f07c7d0a1b3b" }
+tokenscope-executor = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "2f14789c5fb161cd155032805d57f07c7d0a1b3b" }
+tokenscope-model = { git = "https://github.com/Zerovant-Labs/tokenscope-framework.git", rev = "2f14789c5fb161cd155032805d57f07c7d0a1b3b" }
 ureq = { version = "3", default-features = false, features = ["rustls", "json", "gzip"] }
 
 [lints]

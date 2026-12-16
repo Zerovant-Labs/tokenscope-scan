@@ -29,7 +29,10 @@ jobs:
 
           with open("crates/tokenscope-scan/Cargo.toml", "rb") as manifest:
               deps = tomllib.load(manifest)["dependencies"]
-          pins = {(deps[name]["git"], deps[name]["rev"]) for name in ("tokenscope-adapter", "tokenscope-executor")}
+          pins = {
+              (deps[name]["git"], deps[name]["rev"])
+              for name in ("tokenscope-adapter", "tokenscope-executor", "tokenscope-model")
+          }
           [(url, rev)] = pins
           assert url == "https://github.com/Zerovant-Labs/tokenscope-framework.git"
           assert re.fullmatch(r"[0-9a-f]{40}", rev)
