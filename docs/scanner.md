@@ -171,7 +171,14 @@ Scan `Cargo.lock` SHA-256 is
 `e4d83d65adf65913b7272d988eae62b93a1ddb7b42368f7d78cbc12e04636f8c`.
 The lock update moves the three Framework sources and one existing
 `windows-sys` dependency edge from 0.61.2 to 0.52.0. It adds no package
-version. cargo-audit was not run for this update.
+version.
+
+A post-merge review of Scan `377ccddf7066dc06dd026e998f65db558dc1b838` used
+cargo-audit 0.23.0 and RustSec snapshot
+`6ec1da012ca7d3ca50dbd106194d42cbf6d84f3b`. It exited 1 with the same two
+vulnerability records and four unmaintained packages listed under
+[Scan dependency advisory review](#scan-dependency-advisory-review). This
+update applied no exceptions.
 
 For rollback, restore the previous Framework pin and Scan lock together.
 
