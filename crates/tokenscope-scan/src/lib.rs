@@ -1068,7 +1068,7 @@ impl<'a> ReviewedCompatibilityJson<'a> {
 /// Reviewed evidence inputs for a scoped compatibility report.
 #[derive(Debug, Clone, Copy)]
 pub enum SavedCompatibilityEvidence<'a> {
-    /// A full saved campaign from which Framework can derive the PROPERTY-1 catalog.
+    /// A full saved campaign for Framework to assess against the exact declaration.
     Campaign(ReviewedCompatibilityJson<'a>),
     /// An explicit producer record with `profile_sha256` and `status`
     /// (`unsupported` or `untested`) for that reviewed profile.
@@ -1098,7 +1098,7 @@ pub struct CompatibilityReport {
     pub profile: CompatibilityProfile,
     /// SHA-256 of the reviewed declaration bytes.
     pub profile_sha256: String,
-    /// X27 policy profile identity used for binding.
+    /// X27 policy profile identity used to validate the declaration's content.
     pub issuer_policy_profile: VersionedId,
     /// SHA-256 of the reviewed X27 policy profile bytes.
     pub issuer_policy_profile_sha256: String,
@@ -1106,7 +1106,8 @@ pub struct CompatibilityReport {
     pub evidence_sha256: Option<String>,
     /// Framework disposition, evidence availability and scope checks.
     pub assessment: ProfileAssessment,
-    /// Q23 catalog derived from the reviewed campaign, when one was supplied.
+    /// Q23 catalog of recorded claims, when a reviewed campaign was supplied.
+    /// Use `assessment` for the result against the supplied declaration.
     pub catalog: Option<PropertyEvidenceCatalog>,
 }
 
@@ -1133,8 +1134,9 @@ pub enum CompatibilityReportError {
 /// Construct a report from saved evidence without running a scan or executing a program.
 ///
 /// Obtain expected digests from reviewed receipts and supply independently observed context.
-/// PROFILE-1 owns the disposition. Its unavailable evidence remains separate from an
-/// inconclusive disposition. SCAN-V1 and AutoScan scores are separate observations.
+/// Framework owns the PROFILE-1 disposition. Declaration-bound evidence requires the
+/// exact saved declaration and a matching campaign. Context matches, SCAN-V1 and AutoScan
+/// scores describe observations. An assessment can be inconclusive with unavailable evidence.
 pub fn compatibility_report(
     policy_source: ReviewedCompatibilityJson<'_>,
     profile_source: ReviewedCompatibilityJson<'_>,
@@ -1145,12 +1147,14 @@ pub fn compatibility_report(
     let policy = IssuerPolicyProfile::from_json(policy_source.checked("issuer policy profile")?)?;
     let profile =
         CompatibilityProfile::from_json(profile_source.checked("compatibility profile")?)?;
-    let bound = policy.bind(
+    // Policy binding checks the declaration's fields. The parsed profile retains its source bytes
+    // identity for the full campaign assessment (Framework Declaration identity v1, HANDOFF-1).
+    let policy_declaration = policy.bind(
         profile.profile.clone(),
         profile.target.clone(),
         profile.runtime.clone(),
     )?;
-    if bound != profile {
+    if policy_declaration != profile {
         return Err(CompatibilityReportError::ProfileBinding);
     }
 

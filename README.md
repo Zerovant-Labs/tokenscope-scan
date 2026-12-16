@@ -24,11 +24,13 @@ export TOKENSCOPE_DEMO_DIR="$TOKENSCOPE_PROGRAM_DIR"
 cargo test --workspace --locked
 ```
 
-The two integration tests use the verified local Framework fixtures and
+The two AutoScan integration tests use the verified local Framework fixtures and
 their checksum manifests. To reuse a build, point `TOKENSCOPE_PROGRAM_DIR`
 at the directory containing those same outputs from the pinned revision.
-Missing or mismatched fixture files fail the tests. The suite uses local
-inputs or mocked RPC and does not need credentials or live RPC access.
+The X28 contract tests read the reviewed synthetic samples from the pinned
+checkout at `target/framework`, including when reusing an existing SBF build.
+Missing or mismatched fixtures fail the tests. The suite uses local inputs or
+mocked RPC and does not need credentials or live RPC access.
 
 See the [scanner API and compatibility reference](docs/scanner.md)
 for entry points, output status and support boundaries. See the

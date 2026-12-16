@@ -123,6 +123,44 @@ The [manifest](../fixtures/responses/manifest.json) identifies the scanner sourc
 
 All addresses and cluster labels describe local mock inputs. The unscored example borrows static bytes from the pinned Framework forwarder fixture. Its comparison records illustrate the wire contract and supply no behavioral evidence about that fixture.
 
+## Declaration identity handoff
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Planning revision | `TS-R2-7CB93BB6-P01` |
+| Producer and consumer | `tokenscope-framework` PR #31 → `tokenscope-scan:X28` |
+| Scan base | `ca429554cfc4ffd270457cdb3877fe0850f3baea` |
+| Previous Framework revision | `df4d6e09471a72a64b0621bd55d1bf4a126cff58` |
+| Selected Framework revision | `2f14789c5fb161cd155032805d57f07c7d0a1b3b` |
+| Scan `Cargo.lock` SHA-256 | `7111343a67b0a4ced7b71ed2cb7fdda1bc48afa54eadf0b8ac824086e78f3ebc` |
+| Interface versions | Declaration identity v1 over PROFILE-1, PROPERTY-1 and ARTIFACT-1, alongside SCAN-V1 |
+| Reviewed sample manifest SHA-256 | `b42d7ec9218f7725d3098a4d8ed284514f939a5b5a54e546f4c21e74bfd24f9d` |
+| Downstream handoff | PROFILE-1 to `tokenscope:S07` and `tokenscope-web:WEB11`. COMPOSE-1 pin and lock digest to `tokenscope:O21`. |
+| Verification | [Framework CI at the selected revision](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49743777394). Scan CI and reviewer disposition are tracked on the Scan compatibility PR. |
+
+`compatibility_report` checks the issuer policy against the saved declaration's
+fields. `IssuerPolicyProfile::bind` produces an in-memory declaration with no
+exact-byte identity. Scan retains the original declaration bytes for digest
+verification and sends the parsed declaration, reviewed saved campaign,
+independently observed context and explicit assessment time to Framework.
+Target, program, ELF, runtime and lock matches are context observations.
+SCAN-V1 metadata, AutoScan scores and generic or batch controls supply no
+declaration-bound campaign evidence. [Framework HANDOFF-1 for Scan](https://github.com/Zerovant-Labs/tokenscope-framework/blob/2f14789c5fb161cd155032805d57f07c7d0a1b3b/docs/specifications/declaration-identity.md#handoff-1-consumer-amendments)
+
+Use `assessment` for the result against the supplied declaration. The catalog
+describes recorded claims and preserves original outcomes. A catalog run can
+record `bound` for the original declaration while the result for edited bytes
+is inconclusive. A known program or lock mismatch yields `identity_mismatched`.
+Missing recorded program or lock identity yields `identity_unestablished`.
+Historical ledgers omit both declaration fields and remain readable. They supply
+unavailable evidence when assessed against a saved declaration. The tests
+reuse Framework's [reviewed synthetic samples](https://github.com/Zerovant-Labs/tokenscope-framework/blob/2f14789c5fb161cd155032805d57f07c7d0a1b3b/fixtures/declaration-identity/SHA256SUMS)
+to verify these cases through Scan's X28 entry point.
+
+For rollback, restore the previous Framework pin and Scan lock together. Use
+the previous reader for historical interpretation of the original artifacts.
+Declaration-bound acceptance requires the selected Framework assessment.
+
 ## Scan dependency advisory review
 
 Scan reviews its standalone `Cargo.lock` on lockfile changes and before release handoff. Use a fresh [RustSec advisory snapshot](https://github.com/RustSec/advisory-db) and record its commit, the Scan commit, the lockfile SHA-256 and the [cargo-audit](https://github.com/RustSec/rustsec/blob/main/cargo-audit/README.md) version. Save the full result for review, including warnings and the exit status.
