@@ -350,70 +350,28 @@ fn flow_delta(obs: &SbfCallObservation, account: &str, kind: &str) -> Option<i12
         .map(|f| f.delta)
 }
 
-fn run_pinocchio_escrow_path(
-    program_b58: &str,
-    elf_path: &std::path::Path,
-) -> Result<AutoscanReport, String> {
-    let calls_vec = pinocchio_escrow_calls();
-    let calls: HashMap<&str, &SbfCallSpec> =
-        calls_vec.iter().map(|(n, c)| (n.as_str(), c)).collect();
-    let path = vec!["init".to_string(), "deposit".to_string()];
-
-    let plain_cfg = pinocchio_escrow_config(program_b58, elf_path, None);
-    let plain_obs = replay(&plain_cfg, &path, &calls)?;
-    let mut report = AutoscanReport::skipped("");
-    let init_ok = plain_obs.first().is_some_and(|o| o.status == "ok");
-    let deposit_ok = plain_obs.len() == 2 && plain_obs[1].status == "ok";
-    if init_ok {
-        let p = vec!["init".to_string()];
-        report.witness_paths.insert("init".into(), p);
-        report.happy_path.push("init".into());
-    } else {
-        report.not_reached.push("init".into());
-        if let Some(o) = plain_obs.first() {
-            report
-                .not_reached_reasons
-                .insert("init".into(), revert_reason(o));
-        }
-    }
-    if deposit_ok {
-        report.witness_paths.insert("deposit".into(), path.clone());
-        report.happy_path.push("deposit".into());
-    } else {
-        report.not_reached.push("deposit".into());
-        if let Some(o) = plain_obs.last() {
-            report
-                .not_reached_reasons
-                .insert("deposit".into(), revert_reason(o));
-        }
-    }
-    if report.witness_paths.is_empty() {
-        report.note = "no instruction succeeded with TokenScope Pinocchio escrow layout".into();
-        return Ok(report);
-    }
-
-    report.ran = true;
+/// Classify the built-in escrow layout's plain and fee-mint observations.
+fn record_pinocchio_fee_checks(
+    report: &mut AutoscanReport,
+    _program_b58: &str,
+    plain_obs: &[SbfCallObservation],
+    init_fee: &[SbfCallObservation],
+    dep_fee: &[SbfCallObservation],
+) {
     let pct = f64::from(FEE_BP) / 100.0;
-    report.profiles.push(format!("mint: {pct}% transfer fee"));
-
-    let fee_cfg = pinocchio_escrow_config(program_b58, elf_path, Some(FEE_BP));
-    if init_ok {
-        let init_fee = replay(&fee_cfg, &[path[0].clone()], &calls)?;
-        if let Some(o) = init_fee.first() {
-            report.checks.push(CheckRecord {
-                instruction: "init".into(),
-                fee_mint: "mint".into(),
-                outcome: if o.status == "ok" {
-                    "ok".into()
-                } else {
-                    "reverted".into()
-                },
-            });
-        }
+    if let Some(o) = init_fee.first() {
+        report.checks.push(CheckRecord {
+            instruction: "init".into(),
+            fee_mint: "mint".into(),
+            outcome: if o.status == "ok" {
+                "ok".into()
+            } else {
+                "reverted".into()
+            },
+        });
     }
-    if deposit_ok {
-        let dep_fee = replay(&fee_cfg, &path, &calls)?;
-        if dep_fee.len() < path.len() {
+    if plain_obs.len() == 2 && plain_obs[1].status == "ok" {
+        if dep_fee.len() < 2 {
             report.checks.push(CheckRecord {
                 instruction: "deposit".into(),
                 fee_mint: "mint".into(),
@@ -466,6 +424,66 @@ fn run_pinocchio_escrow_path(
             }
         }
     }
+}
+
+fn run_pinocchio_escrow_path(
+    program_b58: &str,
+    elf_path: &std::path::Path,
+) -> Result<AutoscanReport, String> {
+    let calls_vec = pinocchio_escrow_calls();
+    let calls: HashMap<&str, &SbfCallSpec> =
+        calls_vec.iter().map(|(n, c)| (n.as_str(), c)).collect();
+    let path = vec!["init".to_string(), "deposit".to_string()];
+
+    let plain_cfg = pinocchio_escrow_config(program_b58, elf_path, None);
+    let plain_obs = replay(&plain_cfg, &path, &calls)?;
+    let mut report = AutoscanReport::skipped("");
+    let init_ok = plain_obs.first().is_some_and(|o| o.status == "ok");
+    let deposit_ok = plain_obs.len() == 2 && plain_obs[1].status == "ok";
+    if init_ok {
+        let p = vec!["init".to_string()];
+        report.witness_paths.insert("init".into(), p);
+        report.happy_path.push("init".into());
+    } else {
+        report.not_reached.push("init".into());
+        if let Some(o) = plain_obs.first() {
+            report
+                .not_reached_reasons
+                .insert("init".into(), revert_reason(o));
+        }
+    }
+    if deposit_ok {
+        report.witness_paths.insert("deposit".into(), path.clone());
+        report.happy_path.push("deposit".into());
+    } else {
+        report.not_reached.push("deposit".into());
+        if let Some(o) = plain_obs.last() {
+            report
+                .not_reached_reasons
+                .insert("deposit".into(), revert_reason(o));
+        }
+    }
+    if report.witness_paths.is_empty() {
+        report.note = "no instruction succeeded with TokenScope Pinocchio escrow layout".into();
+        return Ok(report);
+    }
+
+    report.ran = true;
+    let pct = f64::from(FEE_BP) / 100.0;
+    report.profiles.push(format!("mint: {pct}% transfer fee"));
+
+    let fee_cfg = pinocchio_escrow_config(program_b58, elf_path, Some(FEE_BP));
+    let init_fee = if init_ok {
+        replay(&fee_cfg, &[path[0].clone()], &calls)?
+    } else {
+        Vec::new()
+    };
+    let dep_fee = if deposit_ok {
+        replay(&fee_cfg, &path, &calls)?
+    } else {
+        Vec::new()
+    };
+    record_pinocchio_fee_checks(&mut report, program_b58, &plain_obs, &init_fee, &dep_fee);
 
     report.update_score();
     report.note =
@@ -2926,5 +2944,80 @@ mod tests {
         assert!(sort_mint_order(&mut plan, &mut notes));
         let sa = plan.mint_seeds.get("token_mint_a").unwrap();
         assert!(derive_address(&format!("mint/{sa}")) < derive_address("mint/token_mint_b"));
+    }
+
+    fn observed(status: &str, reason: &str, logs: &[&str]) -> SbfCallObservation {
+        serde_json::from_value(serde_json::json!({
+            "status": status, "revert_reason": reason, "compute_units": 0, "logs": logs,
+            "value_flows": [], "state_deltas": [], "privilege_changes": [],
+            "raw_before": {"accounts": [], "total_lamports": 0},
+            "raw_after": {"accounts": [], "total_lamports": 0}
+        }))
+        .unwrap()
+    }
+
+    fn pinocchio_checks(
+        init_fee: &[SbfCallObservation],
+        dep_fee: &[SbfCallObservation],
+    ) -> AutoscanReport {
+        let ok = observed("ok", "", &[]);
+        let mut report = AutoscanReport::skipped("");
+        record_pinocchio_fee_checks(
+            &mut report,
+            "Escrow1111",
+            &[ok.clone(), ok],
+            init_fee,
+            dep_fee,
+        );
+        report.update_score();
+        report
+    }
+
+    fn outcomes(report: &AutoscanReport) -> Vec<(&str, &str)> {
+        report
+            .checks
+            .iter()
+            .map(|c| (c.instruction.as_str(), c.outcome.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn builtin_layout_without_a_baseline_relation_is_not_compared() {
+        let ok = observed("ok", "", &[]);
+        let report = pinocchio_checks(std::slice::from_ref(&ok), &[ok.clone(), ok.clone()]);
+        assert_eq!(
+            outcomes(&report),
+            [("init", "not-compared"), ("deposit", "not-compared")]
+        );
+        assert_eq!(report.score, None);
+    }
+
+    #[test]
+    fn builtin_layout_reports_the_programs_own_refusal_as_rejected() {
+        let ok = observed("ok", "", &[]);
+        let refused = observed(
+            "reverted",
+            "InstructionError(Custom(6000))",
+            &["Program Escrow1111 failed: custom program error: 0x1770"],
+        );
+        let report = pinocchio_checks(std::slice::from_ref(&ok), &[ok.clone(), refused]);
+        assert_eq!(outcomes(&report)[1], ("deposit", "rejected"));
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].rule_id, "T22-FEE-REJECTED");
+        assert!(!report.has_actionable_findings());
+        assert_eq!(report.score, None);
+    }
+
+    #[test]
+    fn builtin_layout_init_failure_is_backed_by_a_finding() {
+        let failed = observed("reverted", "InstructionError(Custom(1))", &[]);
+        let report = pinocchio_checks(std::slice::from_ref(&failed), std::slice::from_ref(&failed));
+        assert_eq!(
+            outcomes(&report),
+            [("init", "reverted"), ("deposit", "prefix-reverted")]
+        );
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].instruction, "init");
+        assert_eq!(report.score, Some(90));
     }
 }

@@ -86,6 +86,18 @@ Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path
 
 The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.
 
+### SC02 comparison eligibility correction
+
+Through Scan `258fa46487c68e9142856b6c29874eddecff7f1a`, some replays were
+recorded with a score-eligible outcome, or with the wrong outcome:
+
+| Defect | Reproduction with local inputs |
+| --- | --- |
+| A successful fee replay was `ok` when no recorded amount was compared. | Run the Framework Anchor `escrow.so` with its IDL after removing `accounts`. Four replays report `ok`. |
+| The built-in escrow layout reported `ok` for `init`, which compares no amount, and for a `deposit` whose plain run shows no matching vault and record amounts. | Run `demo_escrow_corrected.so`: `init` reports `ok`. A constructed observation with no value flows reports `deposit` as `ok`. |
+| The built-in layout reported a program's own refusal as `reverted` with a warning. | Construct a `deposit` fee observation that fails inside the program with `Custom(6000)`. |
+| The built-in layout recorded a reverted `init` without a finding, so the report could score 100. | Construct an `init` fee observation that fails. |
+
 ## Local build and release evidence
 
 The Rust evidence API works alongside a saved SCAN-V1 report. A digest from
