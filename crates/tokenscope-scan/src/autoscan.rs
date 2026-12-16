@@ -55,6 +55,7 @@ pub struct CheckRecord {
     pub fee_mint: String,
     /// `ok`, `reverted` (Token-2022 or runtime failure), `rejected` (the program's own error) or
     /// `mismatch` (observed accounting difference). `prefix-reverted` leaves the target inconclusive.
+    /// `not-compared` records a successful replay in which no amount could be compared.
     pub outcome: String,
 }
 
@@ -350,6 +351,79 @@ fn flow_delta(obs: &SbfCallObservation, account: &str, kind: &str) -> Option<i12
         .map(|f| f.delta)
 }
 
+/// Classify the built-in escrow layout's plain and fee-mint observations.
+fn record_pinocchio_fee_checks(
+    report: &mut AutoscanReport,
+    program_b58: &str,
+    plain_obs: &[SbfCallObservation],
+    init_fee: &[SbfCallObservation],
+    dep_fee: &[SbfCallObservation],
+) {
+    let pct = f64::from(FEE_BP) / 100.0;
+    if let Some(o) = init_fee.first() {
+        // `init` moves no tokens, so a successful replay compares nothing.
+        let outcome = if o.status == "ok" {
+            "not-compared"
+        } else {
+            let (outcome, finding) = fee_failure(program_b58, "init", "mint", o);
+            report.findings.push(finding);
+            outcome
+        };
+        report.checks.push(CheckRecord {
+            instruction: "init".into(),
+            fee_mint: "mint".into(),
+            outcome: outcome.into(),
+        });
+    }
+    if plain_obs.len() == 2 && plain_obs[1].status == "ok" {
+        if dep_fee.len() < 2 {
+            report.checks.push(CheckRecord {
+                instruction: "deposit".into(),
+                fee_mint: "mint".into(),
+                outcome: "prefix-reverted".into(),
+            });
+        } else if let (Some(p_dep), Some(f_dep)) = (plain_obs.get(1), dep_fee.get(1)) {
+            if f_dep.status != "ok" {
+                let (outcome, finding) = fee_failure(program_b58, "deposit", "mint", f_dep);
+                report.checks.push(CheckRecord {
+                    instruction: "deposit".into(),
+                    fee_mint: "mint".into(),
+                    outcome: outcome.into(),
+                });
+                report.findings.push(finding);
+            } else {
+                let p_vault = flow_delta(p_dep, "vault", "balance").unwrap_or(0);
+                let p_rec = flow_delta(p_dep, "escrow_state", "liability").unwrap_or(0);
+                let f_vault = flow_delta(f_dep, "vault", "balance").unwrap_or(0);
+                let f_rec = flow_delta(f_dep, "escrow_state", "liability").unwrap_or(0);
+                if p_vault > 0 && p_vault == p_rec && f_vault != f_rec {
+                    report.checks.push(CheckRecord {
+                        instruction: "deposit".into(),
+                        fee_mint: "mint".into(),
+                        outcome: "mismatch".into(),
+                    });
+                    report.findings.push(AutoscanFinding {
+                        rule_id: "T22-FEE-ACCOUNTING".into(),
+                        severity: "error".into(),
+                        instruction: "deposit".into(),
+                        title: "`vault` receives the amount credited in escrow_state.escrow_recorded when mint has a transfer fee".into(),
+                        message: format!(
+                            "with plain mints `vault` moved {p_vault}, equal to escrow_state.escrow_recorded ({p_rec}); with a {pct}% fee on mint it moved {f_vault} while escrow_state.escrow_recorded is {f_rec}"
+                        ),
+                    });
+                } else {
+                    let compared = p_vault > 0 && p_vault == p_rec;
+                    report.checks.push(CheckRecord {
+                        instruction: "deposit".into(),
+                        fee_mint: "mint".into(),
+                        outcome: if compared { "ok" } else { "not-compared" }.into(),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn run_pinocchio_escrow_path(
     program_b58: &str,
     elf_path: &std::path::Path,
@@ -397,75 +471,17 @@ fn run_pinocchio_escrow_path(
     report.profiles.push(format!("mint: {pct}% transfer fee"));
 
     let fee_cfg = pinocchio_escrow_config(program_b58, elf_path, Some(FEE_BP));
-    if init_ok {
-        let init_fee = replay(&fee_cfg, &[path[0].clone()], &calls)?;
-        if let Some(o) = init_fee.first() {
-            report.checks.push(CheckRecord {
-                instruction: "init".into(),
-                fee_mint: "mint".into(),
-                outcome: if o.status == "ok" {
-                    "ok".into()
-                } else {
-                    "reverted".into()
-                },
-            });
-        }
-    }
-    if deposit_ok {
-        let dep_fee = replay(&fee_cfg, &path, &calls)?;
-        if dep_fee.len() < path.len() {
-            report.checks.push(CheckRecord {
-                instruction: "deposit".into(),
-                fee_mint: "mint".into(),
-                outcome: "prefix-reverted".into(),
-            });
-        } else if let (Some(p_dep), Some(f_dep)) = (plain_obs.get(1), dep_fee.get(1)) {
-            if f_dep.status != "ok" {
-                report.checks.push(CheckRecord {
-                    instruction: "deposit".into(),
-                    fee_mint: "mint".into(),
-                    outcome: "reverted".into(),
-                });
-                report.findings.push(AutoscanFinding {
-                    rule_id: "T22-FEE-REVERT".into(),
-                    severity: "warning".into(),
-                    instruction: "deposit".into(),
-                    title: "`deposit` works with a transfer fee on mint".into(),
-                    message: format!(
-                        "`deposit` succeeds with plain mints but reverts when mint charges a {pct}% transfer fee: {}",
-                        revert_reason(f_dep)
-                    ),
-                });
-            } else {
-                let p_vault = flow_delta(p_dep, "vault", "balance").unwrap_or(0);
-                let p_rec = flow_delta(p_dep, "escrow_state", "liability").unwrap_or(0);
-                let f_vault = flow_delta(f_dep, "vault", "balance").unwrap_or(0);
-                let f_rec = flow_delta(f_dep, "escrow_state", "liability").unwrap_or(0);
-                if p_vault > 0 && p_vault == p_rec && f_vault != f_rec {
-                    report.checks.push(CheckRecord {
-                        instruction: "deposit".into(),
-                        fee_mint: "mint".into(),
-                        outcome: "mismatch".into(),
-                    });
-                    report.findings.push(AutoscanFinding {
-                        rule_id: "T22-FEE-ACCOUNTING".into(),
-                        severity: "error".into(),
-                        instruction: "deposit".into(),
-                        title: "`vault` receives the amount credited in escrow_state.escrow_recorded when mint has a transfer fee".into(),
-                        message: format!(
-                            "with plain mints `vault` moved {p_vault}, equal to escrow_state.escrow_recorded ({p_rec}); with a {pct}% fee on mint it moved {f_vault} while escrow_state.escrow_recorded is {f_rec}"
-                        ),
-                    });
-                } else {
-                    report.checks.push(CheckRecord {
-                        instruction: "deposit".into(),
-                        fee_mint: "mint".into(),
-                        outcome: "ok".into(),
-                    });
-                }
-            }
-        }
-    }
+    let init_fee = if init_ok {
+        replay(&fee_cfg, &[path[0].clone()], &calls)?
+    } else {
+        Vec::new()
+    };
+    let dep_fee = if deposit_ok {
+        replay(&fee_cfg, &path, &calls)?
+    } else {
+        Vec::new()
+    };
+    record_pinocchio_fee_checks(&mut report, program_b58, &plain_obs, &init_fee, &dep_fee);
 
     report.update_score();
     report.note =
@@ -606,50 +622,23 @@ fn run_inner(
                     record("prefix-reverted");
                     continue;
                 }
-                record(if rejected_by_program(f_last, &plan.program_id) {
-                    "rejected"
-                } else {
-                    "reverted"
-                });
+                let (outcome, finding) = fee_failure(&plan.program_id, ix, mint, f_last);
+                record(outcome);
                 if fee[..fee.len() - 1].iter().all(|o| o.status == "ok")
                     && seen.insert(format!("revert/{ix}/{mint}"))
                 {
-                    let pct = f64::from(FEE_BP) / 100.0;
-                    let finding = if rejected_by_program(f_last, &plan.program_id) {
-                        // The program checked the mint and refused it with its own error: a
-                        // deliberate policy, not a failure.
-                        AutoscanFinding {
-                            rule_id: "T22-FEE-REJECTED".into(),
-                            severity: "note".into(),
-                            instruction: ix.clone(),
-                            title: format!("`{ix}` refuses mints with a transfer fee"),
-                            message: format!(
-                                "`{ix}` rejects {mint} with a {pct}% transfer fee using its own error (handled explicitly): {}",
-                                revert_reason(f_last)
-                            ),
-                        }
-                    } else {
-                        AutoscanFinding {
-                            rule_id: "T22-FEE-REVERT".into(),
-                            severity: "warning".into(),
-                            instruction: ix.clone(),
-                            title: format!("`{ix}` works with a transfer fee on {mint}"),
-                            message: format!(
-                                "`{ix}` succeeds with plain mints but reverts when {mint} charges a {pct}% transfer fee: {}",
-                                revert_reason(f_last)
-                            ),
-                        }
-                    };
                     report.findings.push(finding);
                 }
                 continue;
             }
             let before = report.findings.len();
+            let mut compared = false;
             for (account, field, which, plain_value) in promises(&plan, p_last) {
                 let received = token_delta(f_last, &account).unsigned_abs();
                 let Some(fee_value) = field_value(&plan, f_last, &field, &which) else {
                     continue;
                 };
+                compared = true;
                 if received != u128::from(fee_value)
                     && seen.insert(format!("acct/{ix}/{account}/{field}/{mint}"))
                 {
@@ -669,8 +658,10 @@ fn run_inner(
             }
             let outcome = if report.findings.len() > before {
                 "mismatch"
-            } else {
+            } else if compared {
                 "ok"
+            } else {
+                "not-compared"
             };
             report.checks.push(CheckRecord {
                 instruction: ix.clone(),
@@ -893,6 +884,48 @@ fn rejected_by_program(obs: &SbfCallObservation, program_id: &str) -> bool {
         .and_then(|r| r.split(')').next())
         .and_then(|c| c.parse::<u32>().ok());
     innermost == Some(program_id) && code.is_some_and(|c| c >= 6000)
+}
+
+/// Outcome and finding for a target instruction that failed only with a transfer fee.
+fn fee_failure(
+    program_id: &str,
+    ix: &str,
+    mint: &str,
+    obs: &SbfCallObservation,
+) -> (&'static str, AutoscanFinding) {
+    let pct = f64::from(FEE_BP) / 100.0;
+    let reason = revert_reason(obs);
+    // The program checked the mint and refused it with its own error: a deliberate policy,
+    // not a failure.
+    let (outcome, rule_id, severity, title, message) = if rejected_by_program(obs, program_id) {
+        (
+            "rejected",
+            "T22-FEE-REJECTED",
+            "note",
+            format!("`{ix}` refuses mints with a transfer fee"),
+            format!(
+                "`{ix}` rejects {mint} with a {pct}% transfer fee using its own error (handled explicitly): {reason}"
+            ),
+        )
+    } else {
+        (
+            "reverted",
+            "T22-FEE-REVERT",
+            "warning",
+            format!("`{ix}` works with a transfer fee on {mint}"),
+            format!(
+                "`{ix}` succeeds with plain mints but reverts when {mint} charges a {pct}% transfer fee: {reason}"
+            ),
+        )
+    };
+    let finding = AutoscanFinding {
+        rule_id: rule_id.into(),
+        severity: severity.into(),
+        instruction: ix.into(),
+        title,
+        message,
+    };
+    (outcome, finding)
 }
 
 /// The account named in "AnchorError caused by account: X. Error Code: AccountNotInitialized".
@@ -2926,5 +2959,80 @@ mod tests {
         assert!(sort_mint_order(&mut plan, &mut notes));
         let sa = plan.mint_seeds.get("token_mint_a").unwrap();
         assert!(derive_address(&format!("mint/{sa}")) < derive_address("mint/token_mint_b"));
+    }
+
+    fn observed(status: &str, reason: &str, logs: &[&str]) -> SbfCallObservation {
+        serde_json::from_value(serde_json::json!({
+            "status": status, "revert_reason": reason, "compute_units": 0, "logs": logs,
+            "value_flows": [], "state_deltas": [], "privilege_changes": [],
+            "raw_before": {"accounts": [], "total_lamports": 0},
+            "raw_after": {"accounts": [], "total_lamports": 0}
+        }))
+        .unwrap()
+    }
+
+    fn pinocchio_checks(
+        init_fee: &[SbfCallObservation],
+        dep_fee: &[SbfCallObservation],
+    ) -> AutoscanReport {
+        let ok = observed("ok", "", &[]);
+        let mut report = AutoscanReport::skipped("");
+        record_pinocchio_fee_checks(
+            &mut report,
+            "Escrow1111",
+            &[ok.clone(), ok],
+            init_fee,
+            dep_fee,
+        );
+        report.update_score();
+        report
+    }
+
+    fn outcomes(report: &AutoscanReport) -> Vec<(&str, &str)> {
+        report
+            .checks
+            .iter()
+            .map(|c| (c.instruction.as_str(), c.outcome.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn builtin_layout_without_a_baseline_relation_is_not_compared() {
+        let ok = observed("ok", "", &[]);
+        let report = pinocchio_checks(std::slice::from_ref(&ok), &[ok.clone(), ok.clone()]);
+        assert_eq!(
+            outcomes(&report),
+            [("init", "not-compared"), ("deposit", "not-compared")]
+        );
+        assert_eq!(report.score, None);
+    }
+
+    #[test]
+    fn builtin_layout_reports_the_programs_own_refusal_as_rejected() {
+        let ok = observed("ok", "", &[]);
+        let refused = observed(
+            "reverted",
+            "InstructionError(Custom(6000))",
+            &["Program Escrow1111 failed: custom program error: 0x1770"],
+        );
+        let report = pinocchio_checks(std::slice::from_ref(&ok), &[ok.clone(), refused]);
+        assert_eq!(outcomes(&report)[1], ("deposit", "rejected"));
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].rule_id, "T22-FEE-REJECTED");
+        assert!(!report.has_actionable_findings());
+        assert_eq!(report.score, None);
+    }
+
+    #[test]
+    fn builtin_layout_init_failure_is_backed_by_a_finding() {
+        let failed = observed("reverted", "InstructionError(Custom(1))", &[]);
+        let report = pinocchio_checks(std::slice::from_ref(&failed), std::slice::from_ref(&failed));
+        assert_eq!(
+            outcomes(&report),
+            [("init", "reverted"), ("deposit", "prefix-reverted")]
+        );
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].instruction, "init");
+        assert_eq!(report.score, Some(90));
     }
 }

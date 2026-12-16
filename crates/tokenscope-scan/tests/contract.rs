@@ -450,6 +450,59 @@ fn release_evidence_authenticates_local_inputs_and_preserves_scope() {
     ));
 }
 
+fn framework_binary(name: &str) -> Vec<u8> {
+    let dir = std::env::var_os("TOKENSCOPE_PROGRAM_DIR")
+        .expect("set TOKENSCOPE_PROGRAM_DIR to the verified Framework fixture directory");
+    std::fs::read(std::path::Path::new(&dir).join(name)).unwrap()
+}
+
+fn program_id(address: &str) -> [u8; 32] {
+    bs58::decode(address)
+        .into_vec()
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+/// An IDL without account layouts gives the producer no recorded amount to compare.
+#[test]
+fn replay_without_a_recorded_amount_is_not_a_scored_comparison() {
+    let elf = framework_binary("escrow.so");
+    let mut idl: Value = serde_json::from_slice(&framework_binary("escrow-idl.json")).unwrap();
+    idl.as_object_mut().unwrap().remove("accounts");
+    let pid = program_id("3o3jk7aj2aGCGsbChkgeNdHcBmeEmGA7BtpnTXdVSgtr");
+    let report = tokenscope_scan::autoscan::run(&pid, "", &elf, Some(&idl), None);
+
+    assert!(report.ran, "{}", report.note);
+    assert!(
+        report.checks.iter().any(|c| c.outcome == "not-compared"),
+        "{:?}",
+        report.checks
+    );
+    assert!(
+        report
+            .checks
+            .iter()
+            .all(|c| c.outcome != "ok" && c.outcome != "mismatch"),
+        "{:?}",
+        report.checks
+    );
+}
+
+#[test]
+fn builtin_layout_scores_only_the_instruction_it_compares() {
+    let elf = framework_binary("demo_escrow_corrected.so");
+    let pid = program_id("AcYw1BmDMimEN7Simi8urSatz9YRvJrBBBwyD5mvwWUj");
+    let report = tokenscope_scan::autoscan::run_pinocchio_escrow(&pid, &elf);
+    let outcomes: Vec<_> = report
+        .checks
+        .iter()
+        .map(|c| (c.instruction.as_str(), c.outcome.as_str()))
+        .collect();
+    assert_eq!(outcomes, [("init", "not-compared"), ("deposit", "ok")]);
+    assert_eq!(report.score, Some(100));
+}
+
 mod compatibility {
     use std::{fs, path::PathBuf};
 
