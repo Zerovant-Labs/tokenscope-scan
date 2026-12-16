@@ -161,6 +161,20 @@ For rollback, restore the previous Framework pin and Scan lock together. Use
 the previous reader for historical interpretation of the original artifacts.
 Declaration-bound acceptance requires the selected Framework assessment.
 
+## Framework revision 6dcf21d alignment
+
+Scan pins Framework
+[`6dcf21d8519d61b6332b042e829e4dee23c4a984`](https://github.com/Zerovant-Labs/tokenscope-framework/commit/6dcf21d8519d61b6332b042e829e4dee23c4a984),
+previously `719fa6d2c9833cafa20599239832b84eb4751bc5`. The upstream change is
+confined to `tokenscope-report`, which Scan's lockfile does not include. The
+Scan `Cargo.lock` SHA-256 is
+`e4d83d65adf65913b7272d988eae62b93a1ddb7b42368f7d78cbc12e04636f8c`.
+The lock update moves the three Framework sources and one existing
+`windows-sys` dependency edge from 0.61.2 to 0.52.0. It adds no package
+version. cargo-audit was not run for this update.
+
+For rollback, restore the previous Framework pin and Scan lock together.
+
 ## Scan dependency advisory review
 
 Scan reviews its standalone `Cargo.lock` on lockfile changes and before release handoff. Use a fresh [RustSec advisory snapshot](https://github.com/RustSec/advisory-db) and record its commit, the Scan commit, the lockfile SHA-256 and the [cargo-audit](https://github.com/RustSec/rustsec/blob/main/cargo-audit/README.md) version. Save the full result for review, including warnings and the exit status.
