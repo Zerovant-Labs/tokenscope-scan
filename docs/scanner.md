@@ -78,11 +78,12 @@ Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path
 
 | Check outcome | Interpretation | Eligible for a score |
 | --- | --- | --- |
-| `ok` | The recorded comparison completed without a new mismatch finding for this path. | Yes |
+| `ok` | At least one amount was compared on this path, with no new mismatch finding. | Yes |
 | `mismatch` | Observed accounting differed under the fee configuration. | Yes |
 | `reverted` | The producer recorded a failure in the fee configuration. Read the associated finding when present. | Yes |
 | `rejected` | A program error was classified as refusal of the fee mint. The corresponding note is informational. | No |
 | `prefix-reverted` | An earlier step failed. The target instruction's fee result is inconclusive. | No |
+| `not-compared` | The fee replay succeeded, but no amount could be compared. Accounting under the fee is unestablished. | No |
 
 The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.
 
@@ -97,6 +98,17 @@ recorded with a score-eligible outcome, or with the wrong outcome:
 | The built-in escrow layout reported `ok` for `init`, which compares no amount, and for a `deposit` whose plain run shows no matching vault and record amounts. | Run `demo_escrow_corrected.so`: `init` reports `ok`. A constructed observation with no value flows reports `deposit` as `ok`. |
 | The built-in layout reported a program's own refusal as `reverted` with a warning. | Construct a `deposit` fee observation that fails inside the program with `Custom(6000)`. |
 | The built-in layout recorded a reverted `init` without a finding, so the report could score 100. | Construct an `init` fee observation that fails. |
+
+The producer now records `ok` only after comparing an amount and otherwise
+records `not-compared`. Both paths classify a failed fee replay the same way.
+A program's own refusal is recognized from its custom error code, 6000 or
+higher. Other codes remain `reverted`.
+
+The wire shape is unchanged. `outcome` gains the `not-compared` value, which
+consumers must treat as ineligible. A report with no eligible check now has a
+null score where it could previously show 100. Saved reports keep their
+original outcomes. A saved `ok` produced at or before the revision above does
+not by itself show that an amount was compared. Sample set 1 is unchanged.
 
 ## Local build and release evidence
 
