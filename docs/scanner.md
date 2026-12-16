@@ -163,7 +163,7 @@ Declaration-bound acceptance requires the selected Framework assessment.
 
 ## Framework revision 6dcf21d alignment
 
-Scan pins Framework
+This earlier alignment pinned Framework
 [`6dcf21d8519d61b6332b042e829e4dee23c4a984`](https://github.com/Zerovant-Labs/tokenscope-framework/commit/6dcf21d8519d61b6332b042e829e4dee23c4a984),
 previously `719fa6d2c9833cafa20599239832b84eb4751bc5`. The upstream change is
 confined to `tokenscope-report`, which Scan's lockfile does not include. The
@@ -181,6 +181,24 @@ vulnerability records and four unmaintained packages listed under
 update applied no exceptions.
 
 For rollback, restore the previous Framework pin and Scan lock together.
+
+## Framework revision 50425c1 alignment
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Planning revision | `TS-R2-7CB93BB6-P01` |
+| Producer and consumer | `tokenscope-framework` PR #34 → `tokenscope-scan` |
+| Scan base | `4ed2471a6a4afc4a9c4f8359e54267b82df727cb` |
+| Previous Framework revision | `6dcf21d8519d61b6332b042e829e4dee23c4a984` |
+| Selected Framework revision | `50425c1d1cfd5f2bbed8545c1249974d32f16942` |
+| Scan `Cargo.lock` SHA-256 | `f08731d36dfeb6d56784d07efdb5fcab602769ba9007b54c01883b2fbb45f302` |
+| Interface versions | SCAN-V1 and declaration identity v1, unchanged |
+| Changed semantics | None in Scan. The upstream change is confined to `tokenscope-report`, which Scan's lockfile does not include. |
+| Reviewed sample manifest SHA-256 | `b42d7ec9218f7725d3098a4d8ed284514f939a5b5a54e546f4c21e74bfd24f9d` |
+| Framework verification | [Hosted main checks](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/49870117949) |
+| Advisory review | cargo-audit 0.23.0, RustSec `6ec1da012ca7d3ca50dbd106194d42cbf6d84f3b`: exit 1, the same two vulnerability records and four unmaintained packages listed below. No exceptions applied. |
+| Limits | Scan's own text renderer is unchanged by this alignment. |
+| Rollback | Restore the previous Framework pin and Scan lock together. |
 
 ## Scan dependency advisory review
 
