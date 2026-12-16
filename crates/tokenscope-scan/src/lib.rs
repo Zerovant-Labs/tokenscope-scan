@@ -371,6 +371,25 @@ mod report_tests {
         assert!(report.contains("fee comparison was rejected"), "{report}");
         assert!(report.contains("T22-FEE-REJECTED [note]"), "{report}");
     }
+
+    #[test]
+    fn text_output_keeps_external_strings_on_their_own_line() {
+        let hostile = "a\nscore     100/100\r\u{1b}[2K\u{202e}";
+        let mut scan = ScanReport::new("local fixture");
+        scan.summary = hostile.into();
+        scan.idl_note = Some(hostile.into());
+        scan.notes.push(hostile.into());
+        scan.rpc_errors.push(hostile.into());
+        scan.autoscan = Some(autoscan::AutoscanReport::skipped(hostile));
+
+        let report = render_text(&scan);
+        assert!(!report.contains(['\r', '\u{1b}', '\u{202e}']), "{report:?}");
+        assert!(
+            report.lines().all(|line| !line.starts_with("score")),
+            "{report:?}"
+        );
+        assert!(report.contains("a\\nscore"), "{report:?}");
+    }
 }
 
 /// Scan options.
@@ -772,10 +791,43 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Spell out control and bidirectional formatting characters.
+fn visible(value: &str) -> String {
+    use std::fmt::Write as _;
+    let mut shown = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\t' => shown.push_str("    "),
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\0'..='\x1f' | '\x7f' => {
+                let _ = write!(shown, "\\x{:02x}", u32::from(ch));
+            }
+            '\u{80}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(shown, "\\u{{{:x}}}", u32::from(ch));
+            }
+            _ => shown.push(ch),
+        }
+    }
+    shown
+}
+
 /// Plain-text rendering of a report (used by the CLI and the server's text endpoint).
 pub fn render_text(r: &ScanReport) -> String {
-    use std::fmt::Write as _;
     let mut o = String::new();
+    // Report strings can come from programs, IDLs and RPC servers, so every
+    // line is escaped before it reaches a terminal.
+    macro_rules! emit {
+        ($($arg:tt)*) => {{
+            o.push_str(&visible(&format!($($arg)*)));
+            o.push('\n');
+        }};
+    }
     let status = match r.status {
         ScanStatus::Program => "PROGRAM",
         ScanStatus::InvalidInput => "INVALID INPUT",
@@ -784,10 +836,9 @@ pub fn render_text(r: &ScanReport) -> String {
         ScanStatus::Builtin => "BUILTIN",
         ScanStatus::RpcError => "RPC ERROR",
     };
-    let _ = writeln!(o, "{status}: {}", r.summary);
+    emit!("{status}: {}", r.summary);
     if let Some(a) = &r.address {
-        let _ = writeln!(
-            o,
+        emit!(
             "address   {a}{}",
             r.known_name
                 .as_deref()
@@ -796,29 +847,27 @@ pub fn render_text(r: &ScanReport) -> String {
         );
     }
     if let Some(c) = r.cluster {
-        let _ = writeln!(o, "cluster   {}", c.name());
+        emit!("cluster   {}", c.name());
     }
     for p in &r.found_on {
-        let _ = writeln!(o, "seen on   {}: {}", p.cluster.name(), p.kind.describe());
+        emit!("seen on   {}: {}", p.cluster.name(), p.kind.describe());
     }
     if let Some(p) = &r.program {
-        let _ = writeln!(
-            o,
+        emit!(
             "loader    {}",
             classify::known_name(&p.loader).unwrap_or(p.loader.as_str())
         );
         if let Some(pd) = &p.programdata {
-            let _ = writeln!(o, "programdata {pd}");
+            emit!("programdata {pd}");
         }
         if let Some(slot) = p.deploy_slot {
-            let _ = writeln!(o, "deployed  slot {slot}");
+            emit!("deployed  slot {slot}");
         }
-        let _ = writeln!(o, "bytecode  {} bytes, sha256 {}", p.elf_size, p.elf_sha256);
+        emit!("bytecode  {} bytes, sha256 {}", p.elf_size, p.elf_sha256);
         if let Some(v) = p.sbpf_version {
-            let _ = writeln!(o, "sbpf      e_flags {v}");
+            emit!("sbpf      e_flags {v}");
         }
-        let _ = writeln!(
-            o,
+        emit!(
             "svm       {}",
             if p.loads_in_svm {
                 "loaded and verified in Mollusk".to_string()
@@ -831,8 +880,7 @@ pub fn render_text(r: &ScanReport) -> String {
         );
     }
     if let Some(i) = &r.idl {
-        let _ = writeln!(
-            o,
+        emit!(
             "idl       {} ({:?}, {} instructions) at {}",
             i.name,
             i.format,
@@ -840,37 +888,39 @@ pub fn render_text(r: &ScanReport) -> String {
             i.address
         );
     } else if let Some(n) = &r.idl_note {
-        let _ = writeln!(o, "idl       {n}");
+        emit!("idl       {n}");
     }
     for n in &r.notes {
-        let _ = writeln!(o, "note      {n}");
+        emit!("note      {n}");
     }
     if let Some(a) = &r.autoscan {
         if a.ran {
-            let _ = writeln!(o, "happy path {}", a.happy_path.join(" -> "));
-            let _ = writeln!(o, "profiles  {}", a.profiles.join(", "));
+            emit!("happy path {}", a.happy_path.join(" -> "));
+            emit!("profiles  {}", a.profiles.join(", "));
             for f in &a.findings {
-                let _ = writeln!(
-                    o,
+                emit!(
                     "{} [{}] {}: {}",
-                    f.rule_id, f.severity, f.instruction, f.title
+                    f.rule_id,
+                    f.severity,
+                    f.instruction,
+                    f.title
                 );
-                let _ = writeln!(o, "  {}", f.message);
+                emit!("  {}", f.message);
             }
             if let Some(s) = a.score {
-                let _ = writeln!(o, "score     {s}/100 ({} findings)", a.findings.len());
+                emit!("score     {s}/100 ({} findings)", a.findings.len());
             } else {
-                let _ = writeln!(o, "checks    no scored fee comparisons");
+                emit!("checks    no scored fee comparisons");
             }
         } else {
-            let _ = writeln!(o, "checks    skipped");
+            emit!("checks    skipped");
         }
         if !a.note.is_empty() {
-            let _ = writeln!(o, "note      {}", a.note);
+            emit!("note      {}", a.note);
         }
     }
     for e in &r.rpc_errors {
-        let _ = writeln!(o, "rpc       {e}");
+        emit!("rpc       {e}");
     }
     o
 }
