@@ -30,6 +30,7 @@ use crate::{
     idl::IdlSummary,
     rpc::{AccountSource, RpcAccount},
 };
+use std::{io::Write as _, path::Path};
 
 /// Overall outcome of a scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -547,8 +548,7 @@ pub fn scan(input: &str, source: &dyn AccountSource, opts: &ScanOptions) -> Scan
         }
     };
 
-    let trimmed_len = elf.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
-    let trimmed = &elf[..trimmed_len];
+    let trimmed = trim_elf(&elf);
     let has = |needle: &str| {
         bs58::decode(needle)
             .into_vec()
@@ -733,6 +733,11 @@ pub fn fetch_program_elf(
     } else {
         Err(rpc_errs.join("; "))
     }
+}
+
+/// Program bytes without trailing zero padding, as SCAN-V1 digests them.
+fn trim_elf(elf: &[u8]) -> &[u8] {
+    &elf[..elf.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1)]
 }
 
 fn profile_notes(p: &ProgramProfile, idl: Option<&IdlSummary>) -> Vec<String> {
@@ -1095,6 +1100,459 @@ fn known_equal<T: Eq>(before: &MetadataValue<T>, after: &MetadataValue<T>) -> Op
         (Absent, Absent) => Some(true),
         (Observed(_), Absent) | (Absent, Observed(_)) => Some(false),
     }
+}
+
+/// Version of the persisted monitor state and of [`MonitorEvent`].
+pub const MONITOR_VERSION: u32 = 1;
+
+/// Most configuration accounts one subscription may watch.
+pub const MAX_CONFIGURATION_ACCOUNTS: usize = 32;
+
+/// One program watched for metadata changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Subscription {
+    /// Identifier, never reused within one state file.
+    pub id: String,
+    /// Latest known value of each field. Slot 0 marks values taken from the saved report.
+    pub known: ProgramObservation,
+    /// Accounts whose owner and data form the configuration digest.
+    pub configuration_accounts: Vec<String>,
+    /// Freshness of the saved report.
+    pub report_freshness: ReportFreshness,
+}
+
+/// Why an event was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorEventKind {
+    /// Tracked metadata differs from the last known value.
+    MetadataChanged,
+    /// A field or a whole collection could not be verified.
+    Unverifiable,
+}
+
+/// What may happen about a retest. Monitoring never runs one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RetestPolicy {
+    /// A person must approve any retest.
+    RequiresHumanApproval,
+}
+
+/// One entry of the change history, also the notification payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorEvent {
+    /// Strictly increasing cursor for consumers.
+    pub sequence: u64,
+    /// Subscription that produced the event.
+    pub subscription: String,
+    /// Watched program.
+    pub address: String,
+    /// Cluster watched.
+    pub cluster: Cluster,
+    /// Why the event exists.
+    pub kind: MonitorEventKind,
+    /// Finalized slot of the observation; `None` when nothing could be read.
+    pub observed_slot: Option<u64>,
+    /// Fields that changed.
+    pub changed: Vec<MetadataField>,
+    /// Fields that could not be compared.
+    pub indeterminate: Vec<MetadataField>,
+    /// Freshness of the saved report after this event.
+    pub report_freshness: ReportFreshness,
+    /// Values before the event.
+    pub previous: ProgramObservation,
+    /// Values observed; `None` when nothing could be read.
+    pub current: Option<ProgramObservation>,
+    /// Retest policy.
+    pub retest: RetestPolicy,
+}
+
+/// Local subscriptions and their change history.
+///
+/// Nothing runs on its own: the caller decides when to poll and must [`Self::save`] the state.
+/// One process may write a state file at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Monitor {
+    version: u32,
+    next_subscription: u64,
+    subscriptions: Vec<Subscription>,
+    events: Vec<MonitorEvent>,
+}
+
+/// Why a monitor operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum MonitorError {
+    /// The report does not describe a profiled program.
+    #[error("the report has no program profile to monitor")]
+    ReportNotMonitorable,
+    /// A configuration account is not an address, or there are too many.
+    #[error("invalid configuration account list")]
+    InvalidConfiguration,
+    /// The target and configuration accounts are already watched.
+    #[error("this target is already subscribed")]
+    DuplicateSubscription,
+    /// No subscription has this identifier.
+    #[error("no such subscription")]
+    UnknownSubscription,
+    /// The report describes another program or cluster.
+    #[error("the report is for a different target")]
+    TargetMismatch,
+    /// The state file has another version.
+    #[error("unsupported monitor state version")]
+    UnsupportedVersion,
+    /// The state file could not be read or written.
+    #[error("monitor state file: {0}")]
+    Io(#[from] std::io::Error),
+    /// The state file is not a monitor state.
+    #[error("monitor state is malformed: {0}")]
+    Malformed(#[from] serde_json::Error),
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self {
+            version: MONITOR_VERSION,
+            next_subscription: 1,
+            subscriptions: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+}
+
+impl Monitor {
+    /// Read the state at `path`; a missing file is an empty monitor.
+    pub fn load(path: &Path) -> Result<Self, MonitorError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.into()),
+        };
+        let state: Self = serde_json::from_slice(&bytes)?;
+        if state.version != MONITOR_VERSION {
+            return Err(MonitorError::UnsupportedVersion);
+        }
+        Ok(state)
+    }
+
+    /// Replace the state at `path` through a temporary file in the same directory.
+    pub fn save(&self, path: &Path) -> Result<(), MonitorError> {
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".tmp");
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(self)?)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)?;
+        Ok(())
+    }
+
+    /// Active subscriptions.
+    pub fn subscriptions(&self) -> &[Subscription] {
+        &self.subscriptions
+    }
+
+    /// Events with a sequence greater than `cursor` (0 for the whole history).
+    pub fn events_after(&self, cursor: u64) -> &[MonitorEvent] {
+        let start = self.events.partition_point(|e| e.sequence <= cursor);
+        &self.events[start..]
+    }
+
+    /// Watch the program a saved report describes, then compare it with a first finalized read.
+    ///
+    /// The report carries no configuration digest, so configuration changes are detected from
+    /// the first successful read onward.
+    pub fn subscribe(
+        &mut self,
+        report: &ScanReport,
+        configuration_accounts: &[String],
+        source: &dyn AccountSource,
+    ) -> Result<String, MonitorError> {
+        let mut accounts = configuration_accounts.to_vec();
+        accounts.sort();
+        accounts.dedup();
+        if accounts.len() > MAX_CONFIGURATION_ACCOUNTS
+            || accounts
+                .iter()
+                .any(|a| id::parse_input(a).map_or(true, |p| p.address != *a))
+        {
+            return Err(MonitorError::InvalidConfiguration);
+        }
+        let known = report_baseline(report, &accounts)?;
+        if self.subscriptions.iter().any(|s| {
+            s.known.address == known.address
+                && s.known.cluster == known.cluster
+                && s.configuration_accounts == accounts
+        }) {
+            return Err(MonitorError::DuplicateSubscription);
+        }
+        let id = format!("sub-{}", self.next_subscription);
+        self.next_subscription += 1;
+        self.subscriptions.push(Subscription {
+            id: id.clone(),
+            known,
+            configuration_accounts: accounts,
+            report_freshness: ReportFreshness::Current,
+        });
+        self.first_read(self.subscriptions.len() - 1, source);
+        Ok(id)
+    }
+
+    /// Stop watching. Past events stay in the history.
+    pub fn unsubscribe(&mut self, id: &str) -> Result<(), MonitorError> {
+        let index = self.index(id)?;
+        self.subscriptions.remove(index);
+        Ok(())
+    }
+
+    /// Replace the saved report of a subscription with one a person has accepted.
+    pub fn accept_report(
+        &mut self,
+        id: &str,
+        report: &ScanReport,
+        source: &dyn AccountSource,
+    ) -> Result<(), MonitorError> {
+        let index = self.index(id)?;
+        let subscription = &self.subscriptions[index];
+        let known = report_baseline(report, &subscription.configuration_accounts)?;
+        if known.address != subscription.known.address
+            || known.cluster != subscription.known.cluster
+        {
+            return Err(MonitorError::TargetMismatch);
+        }
+        self.subscriptions[index].known = known;
+        self.subscriptions[index].report_freshness = ReportFreshness::Current;
+        self.first_read(index, source);
+        Ok(())
+    }
+
+    /// Read one subscription's target once. Returns the event, if anything new was learned.
+    pub fn poll(
+        &mut self,
+        id: &str,
+        source: &dyn AccountSource,
+    ) -> Result<Option<&MonitorEvent>, MonitorError> {
+        let index = self.index(id)?;
+        let subscription = &self.subscriptions[index];
+        let observed = observe(subscription, source);
+        Ok(self.apply(index, observed))
+    }
+
+    fn index(&self, id: &str) -> Result<usize, MonitorError> {
+        self.subscriptions
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or(MonitorError::UnknownSubscription)
+    }
+
+    fn first_read(&mut self, index: usize, source: &dyn AccountSource) {
+        let observed = observe(&self.subscriptions[index], source);
+        if let Some(observation) = &observed {
+            // The report has no configuration digest to compare the first read against.
+            self.subscriptions[index].known.configuration_sha256 =
+                observation.configuration_sha256.clone();
+        }
+        self.apply(index, observed);
+    }
+
+    fn apply(
+        &mut self,
+        index: usize,
+        observed: Option<ProgramObservation>,
+    ) -> Option<&MonitorEvent> {
+        let subscription = &mut self.subscriptions[index];
+        let previous = subscription.known.clone();
+        let before = subscription.report_freshness;
+        let (changed, indeterminate, freshness) = match &observed {
+            Some(current) => {
+                // A lagging or repeated slot carries no newer evidence.
+                let record =
+                    compare_program_metadata(previous.clone(), current.clone(), before).ok()?;
+                remember(&mut subscription.known, current);
+                (
+                    record.changed,
+                    record.indeterminate,
+                    record.report_freshness,
+                )
+            }
+            None => (Vec::new(), Vec::new(), before.max(ReportFreshness::Unknown)),
+        };
+        subscription.report_freshness = freshness;
+        if changed.is_empty() && freshness == before {
+            return None;
+        }
+        let event = MonitorEvent {
+            sequence: self.events.last().map_or(1, |e| e.sequence + 1),
+            subscription: subscription.id.clone(),
+            address: previous.address.clone(),
+            cluster: previous.cluster,
+            kind: if changed.is_empty() {
+                MonitorEventKind::Unverifiable
+            } else {
+                MonitorEventKind::MetadataChanged
+            },
+            observed_slot: observed.as_ref().map(|o| o.observed_slot),
+            changed,
+            indeterminate,
+            report_freshness: freshness,
+            previous,
+            current: observed,
+            retest: RetestPolicy::RequiresHumanApproval,
+        };
+        self.events.push(event);
+        self.events.last()
+    }
+}
+
+fn report_baseline(
+    report: &ScanReport,
+    configuration_accounts: &[String],
+) -> Result<ProgramObservation, MonitorError> {
+    use MetadataValue::{Absent, Observed, Unknown};
+
+    let (ScanStatus::Program, Some(address), Some(cluster), Some(program)) = (
+        report.status,
+        &report.address,
+        report.cluster,
+        &report.program,
+    ) else {
+        return Err(MonitorError::ReportNotMonitorable);
+    };
+    let optional = |value: &Option<String>| value.clone().map_or(Absent, Observed);
+    Ok(ProgramObservation {
+        address: address.clone(),
+        cluster,
+        observed_slot: 0,
+        loader: Observed(program.loader.clone()),
+        deploy_slot: program.deploy_slot.map_or(Absent, Observed),
+        elf_sha256: Observed(program.elf_sha256.clone()),
+        upgrade_authority: optional(&program.upgrade_authority),
+        configuration_scope: format!("accounts-v1:{}", configuration_accounts.join(",")),
+        configuration_sha256: Unknown,
+    })
+}
+
+/// Keep the last value actually observed, so a gap cannot hide a later change.
+fn remember(known: &mut ProgramObservation, current: &ProgramObservation) {
+    fn keep<T: Clone>(known: &mut MetadataValue<T>, current: &MetadataValue<T>) {
+        if matches!(current, MetadataValue::Observed(_) | MetadataValue::Absent) {
+            *known = current.clone();
+        }
+    }
+    known.observed_slot = current.observed_slot;
+    keep(&mut known.loader, &current.loader);
+    keep(&mut known.deploy_slot, &current.deploy_slot);
+    keep(&mut known.elf_sha256, &current.elf_sha256);
+    keep(&mut known.upgrade_authority, &current.upgrade_authority);
+    keep(
+        &mut known.configuration_sha256,
+        &current.configuration_sha256,
+    );
+}
+
+/// Read a target and its configuration at one finalized slot; `None` when that fails.
+fn observe(subscription: &Subscription, source: &dyn AccountSource) -> Option<ProgramObservation> {
+    use MetadataValue::{Absent, Observed, Unknown};
+
+    let target = &subscription.known;
+    let read = |addresses: &[String]| {
+        source
+            .get_finalized_accounts(target.cluster, addresses)
+            .ok()
+            .filter(|r| r.accounts.len() == addresses.len())
+    };
+    let linked = |account: &Option<RpcAccount>| match account.as_ref().map(classify::classify) {
+        Some(AccountKind::UpgradeableProgram { programdata }) => Some(programdata),
+        _ => None,
+    };
+
+    // The first read only locates ProgramData; the second supplies every value at one slot.
+    let programdata = linked(
+        read(std::slice::from_ref(&target.address))?
+            .accounts
+            .first()?,
+    );
+    let mut addresses = vec![target.address.clone()];
+    addresses.extend(programdata.clone());
+    addresses.extend(subscription.configuration_accounts.iter().cloned());
+    let result = read(&addresses)?;
+    let mut accounts = result.accounts.into_iter();
+    let program = accounts.next()?;
+    if linked(&program) != programdata {
+        return None;
+    }
+    let data = match programdata {
+        Some(_) => accounts.next()?,
+        None => None,
+    };
+
+    let mut configuration = Sha256::new();
+    for account in accounts {
+        match account {
+            Some(a) => {
+                configuration.update([1]);
+                for part in [a.owner.as_bytes(), &a.data] {
+                    configuration.update((part.len() as u64).to_le_bytes());
+                    configuration.update(part);
+                }
+            }
+            None => configuration.update([0]),
+        }
+    }
+
+    let mut observation = ProgramObservation {
+        address: target.address.clone(),
+        cluster: target.cluster,
+        observed_slot: result.slot,
+        loader: Absent,
+        deploy_slot: Absent,
+        elf_sha256: Absent,
+        upgrade_authority: Absent,
+        configuration_scope: target.configuration_scope.clone(),
+        configuration_sha256: Observed(hex(&configuration.finalize())),
+    };
+    let Some(program) = program else {
+        return Some(observation);
+    };
+    observation.loader = Observed(program.owner.clone());
+    let digest = |elf: &[u8]| Observed(hex(&Sha256::digest(trim_elf(elf))));
+    let upgrade = |o: &mut ProgramObservation, info: Option<ProgramDataInfo>| match info {
+        Some(info) => {
+            o.deploy_slot = Observed(info.deploy_slot);
+            o.upgrade_authority = info.upgrade_authority.map_or(Absent, Observed);
+        }
+        None => (o.deploy_slot, o.upgrade_authority) = (Unknown, Unknown),
+    };
+    match classify::classify(&program) {
+        AccountKind::UpgradeableProgram { .. } => {
+            // A closed ProgramData account leaves every derived field absent.
+            if let Some(data) = data {
+                let info = classify::parse_programdata(&data.data);
+                observation.elf_sha256 =
+                    match (&info, data.data.get(classify::PROGRAMDATA_ELF_OFFSET..)) {
+                        (Some(_), Some(elf)) => digest(elf),
+                        _ => Unknown,
+                    };
+                upgrade(&mut observation, info);
+            }
+        }
+        AccountKind::LoaderV4Program => {
+            observation.elf_sha256 = program
+                .data
+                .get(classify::LOADER_V4_ELF_OFFSET..)
+                .map_or(Unknown, digest);
+            upgrade(&mut observation, classify::parse_loader_v4(&program.data));
+        }
+        AccountKind::LegacyProgram { .. } => observation.elf_sha256 = digest(&program.data),
+        _ => {
+            observation.deploy_slot = Unknown;
+            observation.elf_sha256 = Unknown;
+            observation.upgrade_authority = Unknown;
+        }
+    }
+    Some(observation)
 }
 
 /// Saved JSON and its expected SHA-256 from a trusted review receipt.

@@ -894,3 +894,271 @@ mod compatibility {
         ));
     }
 }
+
+const MONITOR_EVENTS: &str = include_str!("../../../fixtures/monitoring/events.json");
+
+/// Synthetic upgradeable program with one configuration account.
+#[derive(Clone)]
+struct Chain {
+    slot: u64,
+    deploy_slot: u64,
+    authority: u8,
+    elf: &'static [u8],
+    config: &'static [u8],
+    closed: bool,
+    offline: bool,
+}
+
+struct Monitored(std::cell::RefCell<Chain>);
+
+impl Monitored {
+    fn new() -> Self {
+        Self(std::cell::RefCell::new(Chain {
+            slot: 1_000,
+            deploy_slot: 10,
+            authority: 7,
+            elf: b"\x7fELF synthetic v1",
+            config: b"limit=1",
+            closed: false,
+            offline: false,
+        }))
+    }
+
+    /// Apply a change and move to a newer finalized slot.
+    fn advance(&self, change: impl FnOnce(&mut Chain)) {
+        let mut chain = self.0.borrow_mut();
+        chain.slot += 1;
+        change(&mut chain);
+    }
+
+    fn key(byte: u8) -> String {
+        bs58::encode([byte; 32]).into_string()
+    }
+
+    fn account(&self, address: &str) -> Option<RpcAccount> {
+        use tokenscope_scan::classify::BPF_LOADER_UPGRADEABLE;
+
+        let chain = self.0.borrow();
+        let account = |owner: &str, data: Vec<u8>| RpcAccount {
+            owner: owner.into(),
+            executable: true,
+            lamports: 1,
+            data,
+        };
+        if address == ADDRESS {
+            let mut data = 2u32.to_le_bytes().to_vec();
+            data.extend([3; 32]);
+            Some(account(BPF_LOADER_UPGRADEABLE, data))
+        } else if address == Self::key(3) && !chain.closed {
+            let mut data = 3u32.to_le_bytes().to_vec();
+            data.extend(chain.deploy_slot.to_le_bytes());
+            data.push(1);
+            data.extend([chain.authority; 32]);
+            data.extend(chain.elf);
+            Some(account(BPF_LOADER_UPGRADEABLE, data))
+        } else if address == Self::key(4) {
+            Some(account(&Self::key(5), chain.config.to_vec()))
+        } else {
+            None
+        }
+    }
+
+    fn report(&self) -> ScanReport {
+        scan(ADDRESS, self, &options())
+    }
+}
+
+impl AccountSource for Monitored {
+    fn get_account(&self, _: Cluster, address: &str) -> Result<Option<RpcAccount>, RpcError> {
+        Ok(self.account(address))
+    }
+
+    fn get_finalized_accounts(
+        &self,
+        cluster: Cluster,
+        addresses: &[String],
+    ) -> Result<tokenscope_scan::rpc::FinalizedAccounts, RpcError> {
+        if self.0.borrow().offline {
+            return Err(timeout(cluster));
+        }
+        Ok(tokenscope_scan::rpc::FinalizedAccounts {
+            slot: self.0.borrow().slot,
+            accounts: addresses.iter().map(|a| self.account(a)).collect(),
+        })
+    }
+}
+
+#[test]
+fn monitor_records_each_change_and_keeps_the_report_stale() {
+    use tokenscope_scan::{MetadataField::*, Monitor, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor
+        .subscribe(&chain.report(), &[Monitored::key(4)], &chain)
+        .unwrap();
+    assert!(monitor.events_after(0).is_empty());
+    chain.advance(|_| {});
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+    chain.advance(|c| c.offline = true);
+    monitor.poll(&id, &chain).unwrap();
+
+    chain.advance(|c| {
+        c.offline = false;
+        c.deploy_slot = 20;
+        c.elf = b"\x7fELF synthetic v2";
+    });
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.changed, [DeploySlot, ElfSha256]);
+    assert_eq!(event.report_freshness, ReportFreshness::Stale);
+    chain.advance(|c| c.authority = 8);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.changed, [UpgradeAuthority]);
+    chain.advance(|c| c.config = b"limit=2");
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.changed, [ConfigurationSha256]);
+    chain.advance(|c| c.config = b"limit=1");
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.report_freshness, ReportFreshness::Stale);
+
+    // A lagging node must not rewind the history.
+    chain.0.borrow_mut().slot = 1;
+    chain.0.borrow_mut().config = b"limit=9";
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+
+    assert_eq!(monitor.events_after(3).len(), 2);
+    let sample: Value = serde_json::from_str(MONITOR_EVENTS).unwrap();
+    assert_eq!(sample["version"], tokenscope_scan::MONITOR_VERSION);
+    assert_eq!(
+        sample["events"],
+        serde_json::to_value(monitor.events_after(0)).unwrap()
+    );
+}
+
+#[test]
+fn monitor_gaps_are_reported_once_and_cannot_hide_a_change() {
+    use tokenscope_scan::{MetadataField::*, Monitor, MonitorEventKind, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.offline = true);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.kind, MonitorEventKind::Unverifiable);
+    assert_eq!(event.report_freshness, ReportFreshness::Unknown);
+    assert_eq!((event.observed_slot, &event.current), (None, &None));
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+
+    chain.advance(|c| {
+        c.offline = false;
+        c.elf = b"\x7fELF synthetic v2";
+    });
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.changed, [ElfSha256]);
+    chain.advance(|c| c.closed = true);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.changed, [DeploySlot, ElfSha256, UpgradeAuthority]);
+}
+
+#[test]
+fn monitor_subscriptions_require_a_profile_and_accepted_reports() {
+    use tokenscope_scan::{Monitor, MonitorError, ReportFreshness};
+
+    let chain = Monitored::new();
+    let old = chain.report();
+    chain.advance(|c| c.elf = b"\x7fELF synthetic v2");
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&old, &[], &chain).unwrap();
+    assert_eq!(
+        monitor.subscriptions()[0].report_freshness,
+        ReportFreshness::Stale
+    );
+    assert_eq!(monitor.events_after(0).len(), 1);
+
+    assert!(matches!(
+        monitor.subscribe(&old, &[], &chain),
+        Err(MonitorError::DuplicateSubscription)
+    ));
+    assert!(matches!(
+        monitor.subscribe(&old, &["not-an-address".into()], &chain),
+        Err(MonitorError::InvalidConfiguration)
+    ));
+    let unknown: ScanReport = serde_json::from_str(UNKNOWN).unwrap();
+    assert!(matches!(
+        monitor.subscribe(&unknown, &[], &chain),
+        Err(MonitorError::ReportNotMonitorable)
+    ));
+    let other: ScanReport = serde_json::from_str(PROFILE).unwrap();
+    let mut elsewhere = other.clone();
+    elsewhere.cluster = Some(Cluster::Testnet);
+    assert!(matches!(
+        monitor.accept_report(&id, &elsewhere, &chain),
+        Err(MonitorError::TargetMismatch)
+    ));
+
+    chain.advance(|_| {});
+    monitor.accept_report(&id, &chain.report(), &chain).unwrap();
+    assert_eq!(
+        monitor.subscriptions()[0].report_freshness,
+        ReportFreshness::Current
+    );
+    monitor.unsubscribe(&id).unwrap();
+    assert!(matches!(
+        monitor.poll(&id, &chain),
+        Err(MonitorError::UnknownSubscription)
+    ));
+    assert_eq!(monitor.events_after(0).len(), 1);
+    assert_ne!(monitor.subscribe(&old, &[], &chain).unwrap(), id);
+}
+
+#[test]
+fn monitor_history_persists_and_rejects_foreign_state() {
+    use tokenscope_scan::{Monitor, MonitorError};
+
+    let directory = std::env::temp_dir().join(format!("scan-monitor-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("state.json");
+    assert_eq!(Monitor::load(&path).unwrap(), Monitor::default());
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.authority = 8);
+    monitor.poll(&id, &chain).unwrap();
+    monitor.save(&path).unwrap();
+    let mut restored = Monitor::load(&path).unwrap();
+    assert_eq!(restored, monitor);
+    chain.advance(|c| c.authority = 9);
+    assert_eq!(restored.poll(&id, &chain).unwrap().unwrap().sequence, 2);
+
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["version"] = json!(2);
+    std::fs::write(&path, state.to_string()).unwrap();
+    assert!(matches!(
+        Monitor::load(&path),
+        Err(MonitorError::UnsupportedVersion)
+    ));
+    std::fs::write(&path, b"{").unwrap();
+    assert!(matches!(
+        Monitor::load(&path),
+        Err(MonitorError::Malformed(_))
+    ));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn monitor_finalized_reads_require_a_slot_and_a_complete_account_list() {
+    use tokenscope_scan::rpc::parse_finalized_accounts;
+
+    let parsed =
+        parse_finalized_accounts(&json!({"context":{"slot":5},"value":[null]}), 1).unwrap();
+    assert_eq!((parsed.slot, parsed.accounts), (5, vec![None]));
+    assert!(parse_finalized_accounts(&json!({"value":[null]}), 1).is_err());
+    assert!(parse_finalized_accounts(&json!({"context":{"slot":5},"value":[]}), 1).is_err());
+    let unsupported = Source(|_, _: &str| Ok(None));
+    assert!(
+        unsupported
+            .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()])
+            .is_err()
+    );
+}
