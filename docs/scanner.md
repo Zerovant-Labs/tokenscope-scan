@@ -111,7 +111,7 @@ process may write a state file at a time.
 | Changed semantics | New subscription, history and event types; `AccountSource::get_finalized_accounts` with a failing default. Existing report fields and comparisons are unchanged. |
 | Approved sample | [events.json](../fixtures/monitoring/events.json), SHA-256 `d4eb4ba924c6acecc6e6821c599326958866a4f3e4fea987488bacd05af1d4b0`, synthetic |
 | Consumer duties | Track the last `sequence` seen. Show `unverifiable` as unknown, never as unchanged. Offer retests only for a person to approve. |
-| Limits | Local library only. No scheduler, hosted service, delivery channel, user accounts or customer activation. Web owns user subscriptions and delivery. Live RPC collection has not been exercised. |
+| Limits | Local library only. No scheduler, hosted service, delivery channel, user accounts or customer activation. Web owns user subscriptions and delivery. Live collection was sampled once on public devnet (read-only, 2026-12-17): recorded slots stayed within an independent finalized-slot bracket, an unchanged program stayed `current`, and an unreachable source gave one `unverifiable` event and left freshness `unknown`. No live change, lagging-node, rate-limit or mainnet case was exercised. |
 | Compatibility and rollback | Additive. Revert the change and discard monitor state files. |
 | Reviewer | Pending |
 
