@@ -40,10 +40,32 @@ pub struct RpcError {
     pub detail: String,
 }
 
+/// Accounts read together at one finalized context slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinalizedAccounts {
+    /// Context slot shared by every entry.
+    pub slot: u64,
+    /// One entry per requested address, in request order; `None` when it does not exist.
+    pub accounts: Vec<Option<RpcAccount>>,
+}
+
 /// Account source.
 pub trait AccountSource {
     /// Fetch an account; `Ok(None)` when it does not exist on `cluster`.
     fn get_account(&self, cluster: Cluster, address: &str) -> Result<Option<RpcAccount>, RpcError>;
+
+    /// Read `addresses` at one finalized slot. Sources that cannot guarantee finality keep the
+    /// default, which fails.
+    fn get_finalized_accounts(
+        &self,
+        cluster: Cluster,
+        _addresses: &[String],
+    ) -> Result<FinalizedAccounts, RpcError> {
+        Err(RpcError {
+            cluster: cluster.name().to_string(),
+            detail: "this source does not support finalized reads".into(),
+        })
+    }
 
     /// Find the upgradeable program whose ProgramData account is `programdata`.
     fn program_for_programdata(
@@ -172,6 +194,22 @@ impl HttpRpc {
 }
 
 impl AccountSource for HttpRpc {
+    fn get_finalized_accounts(
+        &self,
+        cluster: Cluster,
+        addresses: &[String],
+    ) -> Result<FinalizedAccounts, RpcError> {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getMultipleAccounts",
+            "params": [addresses, {"encoding": "base64", "commitment": "finalized"}],
+        });
+        let result = self.call(cluster, &body)?;
+        parse_finalized_accounts(&result, addresses.len())
+            .map_err(|detail| Self::err(cluster, detail))
+    }
+
     fn program_for_programdata(
         &self,
         cluster: Cluster,
@@ -247,6 +285,25 @@ impl AccountSource for HttpRpc {
         }
         Ok(out)
     }
+}
+
+/// Parse a `getMultipleAccounts` `result` expected to hold `count` entries.
+pub fn parse_finalized_accounts(
+    result: &serde_json::Value,
+    count: usize,
+) -> Result<FinalizedAccounts, String> {
+    let slot = result["context"]["slot"]
+        .as_u64()
+        .ok_or("missing context slot")?;
+    let values = result["value"].as_array().ok_or("missing account list")?;
+    if values.len() != count {
+        return Err("account list does not match the request".into());
+    }
+    let accounts = values
+        .iter()
+        .map(parse_account_value)
+        .collect::<Result<_, _>>()?;
+    Ok(FinalizedAccounts { slot, accounts })
 }
 
 /// Parse a `getAccountInfo` `result.value` (base64 encoding).

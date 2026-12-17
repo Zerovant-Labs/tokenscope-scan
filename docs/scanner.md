@@ -66,11 +66,54 @@ report stays stale and a gap stays visible until a new report is accepted.
 Freshness applies only to the tracked metadata. The original SCAN-V1 report
 and its comparison results remain available as saved.
 
-Local acceptance uses mocked metadata and owned fixture data. Live collection,
-configuration scope approval, persistence and delivery of change records,
-and Web subscription integration are pending. Any future retest requires human
-approval. The comparison API consumes saved observations and emits a record
-without contacting RPC or executing a retest.
+## Read-only change monitoring
+
+`Monitor` watches programs described by saved reports. It reads accounts, keeps
+a local history and produces events. It never signs, sends a transaction or
+runs a retest, and it starts no background work. The caller decides when to
+poll and when to save.
+
+| Operation | Behavior |
+| --- | --- |
+| `subscribe` | Takes a profiled `ScanReport` and up to 32 configuration account addresses. Compares the report with a first finalized read, so a report that is already out of date starts stale. |
+| `poll` | Reads one target once and records an event when something new is learned. |
+| `accept_report` | Replaces the saved report after a person accepts a new one. This is the only way freshness returns to `current`. |
+| `unsubscribe` | Stops watching. Past events remain. |
+| `load`, `save` | Read and replace one JSON state file through a temporary file. A missing file is an empty monitor. An unknown version or malformed file is an error. |
+| `events_after` | Returns events after a sequence cursor, for notification delivery. |
+
+A collection reads the program, its ProgramData and the configuration accounts
+in one `getMultipleAccounts` call at `finalized` commitment, so all values share
+one context slot. An earlier call only locates ProgramData. The read fails when
+the program's link changes between the two calls. A source without
+`get_finalized_accounts` support cannot be monitored.
+
+The configuration digest covers each listed account's presence, owner and data.
+It excludes lamports. Reports carry no configuration digest, so a configuration
+change made before the first successful read is not detected.
+
+Each field is compared with its last observed value, so a failed read cannot
+hide a later change. A read at the same or an earlier slot is ignored. An
+`unverifiable` event is recorded when freshness first drops to `unknown`;
+repeated failures add nothing. RPC error text is not stored, because it can
+contain a private endpoint URL.
+
+The history grows with each change and has no automatic pruning. Only one
+process may write a state file at a time.
+
+### WEB17 handoff
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Producer and consumer | `tokenscope-scan:S11` → `tokenscope-web:WEB17` |
+| Scan base | `8f1b964` |
+| Interface | Monitor events version 1 (`MONITOR_VERSION`), beside unchanged SCAN-V1 reports |
+| Changed semantics | New subscription, history and event types; `AccountSource::get_finalized_accounts` with a failing default. Existing report fields and comparisons are unchanged. |
+| Approved sample | [events.json](../fixtures/monitoring/events.json), SHA-256 `d4eb4ba924c6acecc6e6821c599326958866a4f3e4fea987488bacd05af1d4b0`, synthetic |
+| Consumer duties | Track the last `sequence` seen. Show `unverifiable` as unknown, never as unchanged. Offer retests only for a person to approve. |
+| Limits | Local library only. No scheduler, hosted service, delivery channel, user accounts or customer activation. Web owns user subscriptions and delivery. Live RPC collection has not been exercised. |
+| Compatibility and rollback | Additive. Revert the change and discard monitor state files. |
+| Reviewer | Pending |
 
 ## Interpreting AutoScan results
 
