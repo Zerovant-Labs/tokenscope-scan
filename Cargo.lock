@@ -3806,7 +3806,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tokenscope-adapter"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=50425c1d1cfd5f2bbed8545c1249974d32f16942#50425c1d1cfd5f2bbed8545c1249974d32f16942"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=c263de2231d70c2d06ce0b5377e0b88d6203db20#c263de2231d70c2d06ce0b5377e0b88d6203db20"
 dependencies = [
  "serde",
  "serde_json",
@@ -3822,7 +3822,7 @@ dependencies = [
 [[package]]
 name = "tokenscope-executor"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=50425c1d1cfd5f2bbed8545c1249974d32f16942#50425c1d1cfd5f2bbed8545c1249974d32f16942"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=c263de2231d70c2d06ce0b5377e0b88d6203db20#c263de2231d70c2d06ce0b5377e0b88d6203db20"
 dependencies = [
  "log",
  "mollusk-svm",
@@ -3844,7 +3844,7 @@ dependencies = [
 [[package]]
 name = "tokenscope-model"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=50425c1d1cfd5f2bbed8545c1249974d32f16942#50425c1d1cfd5f2bbed8545c1249974d32f16942"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=c263de2231d70c2d06ce0b5377e0b88d6203db20#c263de2231d70c2d06ce0b5377e0b88d6203db20"
 dependencies = [
  "serde",
  "serde_json",
