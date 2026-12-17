@@ -224,20 +224,20 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Limits | Scan's own text renderer is unchanged by this alignment. |
 | Rollback | Restore the previous Framework pin and Scan lock together. |
 
-## Framework revision 8875a47 alignment
+## Framework revision c263de2 alignment
 
 | HANDOFF-1 field | Recorded value |
 | --- | --- |
-| Producer and consumer | `tokenscope-framework` PR #38 → `tokenscope-scan` |
+| Producer and consumer | `tokenscope-framework` PRs #38 and #39 → `tokenscope-scan` |
 | Scan base | `e1f3606511857ab740e94c6892b50adba7cc9946` |
 | Previous Framework revision | `50425c1d1cfd5f2bbed8545c1249974d32f16942` |
-| Selected Framework revision | `8875a47c9675cc4617d991703f6804ad55172b14` |
-| Scan `Cargo.lock` SHA-256 | `830fd259d3433d4b01ff610974731540eab93a84d6aeceda743998321d2dbe20` |
+| Selected Framework revision | `c263de2231d70c2d06ce0b5377e0b88d6203db20` |
+| Scan `Cargo.lock` SHA-256 | `9f62e1f2b724948d862584517d152d8a38a92fc96b83c0b0995b83b1d5d8f71c` |
 | Interface versions | SCAN-V1 and declaration identity v1, unchanged |
-| Changed semantics | None in Scan. The upstream code change is in `tokenscope-invariants`, which Scan's lockfile does not include. SC02 comparison eligibility and scoring are unchanged. |
+| Changed semantics | None in Scan. The upstream code changes are in `tokenscope-invariants`, which Scan's lockfile does not include. SC02 comparison eligibility and scoring are unchanged. |
 | Dependency comparison | The lockfile differs only in the three Framework source revisions. |
 | Reviewed sample manifest SHA-256 | `b42d7ec9218f7725d3098a4d8ed284514f939a5b5a54e546f4c21e74bfd24f9d` |
-| Framework verification | [Hosted main checks](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/50024910621) |
+| Framework verification | [Hosted main checks](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/50027837039) |
 | Advisory review | cargo-audit 0.23.0, RustSec `34c4348eb368207fb6b5322181ae126a39881ce6`: exit 1, the same two vulnerability records and four unmaintained packages listed below. No exceptions applied. |
 | Rollback | Restore the previous Framework pin and Scan lock together. |
 
