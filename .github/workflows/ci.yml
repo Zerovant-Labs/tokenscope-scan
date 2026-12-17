@@ -1,9 +1,11 @@
 name: Scan CI
 
+# Every trigger ends in `gate`, the only required check. Documentation-only changes skip the rest.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,7 +16,33 @@ env:
   PLATFORM_TOOLS_SHA256: 7b82eb420b5aebd1e5590db0ae25c523eca06724d4238ae02139690535636c37
 
 jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      mode: ${{ steps.classify.outputs.mode }}
+      snapshot: ${{ steps.classify.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The base branch's classifier decides, so a change cannot reclassify itself.
+          if git show HEAD^1:scripts/ci-classify.py > "$RUNNER_TEMP/classify.py" 2>/dev/null; then
+            python3 "$RUNNER_TEMP/classify.py"
+          else
+            printf 'mode=full\nsnapshot=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
   verify:
+    needs: classify
+    if: needs.classify.outputs.mode == 'full'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -79,3 +107,21 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+
+  gate:
+    needs: [classify, verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require every applicable verification
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/ci-gate.py
