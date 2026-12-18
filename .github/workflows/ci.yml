@@ -10,6 +10,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request supersedes the older run. Pushes to main and manual
+# runs are never cancelled.
+concurrency:
+  group: scan-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: never
   RUSTFLAGS: ""
@@ -74,27 +80,33 @@ jobs:
           persist-credentials: false
       - name: Install Rust 1.99.0
         run: rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy
-      - name: Install build prerequisites
-        run: sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
-      - uses: actions/cache@v4
+      - name: Install build prerequisites if missing
+        run: |
+          if ! dpkg -s libssl-dev pkg-config >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y libssl-dev pkg-config
+          fi
+      # Cheap checks first: a formatting or lint failure stops the job before any tool install.
+      - run: cargo fmt --all -- --check
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cargo/bin/cargo-build-sbf
-            ~/.cache/solana
-          key: scan-${{ hashFiles('Cargo.lock', 'target/framework/programs/*/Cargo.lock', 'target/framework/demo/escrow-anchor/Cargo.lock') }}-pt1.58-bsbf4.5.0
-      - name: Install cargo-build-sbf 4.5.0
-        run: command -v cargo-build-sbf || cargo install cargo-build-sbf --version 4.5.0 --locked
-      - name: Install Solana platform-tools v1.58
-        run: |
-          set -eu
-          if [ ! -x "$HOME/.cache/solana/v1.58/platform-tools/rust/bin/rustc" ]; then
-            curl -fsSL -o /tmp/pt.tar.bz2 https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2
-            echo "$PLATFORM_TOOLS_SHA256  /tmp/pt.tar.bz2" | sha256sum -c -
-            mkdir -p "$HOME/.cache/solana/v1.58/platform-tools"
-            tar xjf /tmp/pt.tar.bz2 -C "$HOME/.cache/solana/v1.58/platform-tools"
-          fi
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      # Tool caches are keyed by pinned version or checksum only, never by Cargo.lock. Pull
+      # requests restore them and never save them; the main-branch job below writes them.
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-build-sbf
+          key: tool-cargo-build-sbf-4.5.0-rustc1.99.0-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/solana/v1.58/platform-tools
+          key: tool-platform-tools-v1.58-${{ env.PLATFORM_TOOLS_SHA256 }}
+      - name: Validate restored tools, installing only what fails
+        run: ./scripts/ci-install-tools.sh
       - name: Build and verify pinned fixtures
         run: |
           test "$(git -C target/framework rev-parse HEAD)" = "${{ steps.framework.outputs.rev }}"
@@ -103,10 +115,66 @@ jobs:
           ./target/framework/scripts/build-programs.sh
           ./target/framework/scripts/build-anchor-demo.sh
           echo "TOKENSCOPE_PROGRAM_DIR=$TOKENSCOPE_PROGRAM_DIR" >> "$GITHUB_ENV"
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+
+  # Writes the tool and registry caches, from the default branch only. It is not part of the gate:
+  # a failure here costs speed on later runs and never changes what a pull request must pass.
+  warm-caches:
+    needs: classify
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (needs.classify.outputs.mode == 'full' || needs.classify.outputs.mode == 'verified')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.99.0
+        run: rustup toolchain install 1.99.0 --profile minimal
+      - id: sbf
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cargo/bin/cargo-build-sbf
+          key: tool-cargo-build-sbf-4.5.0-rustc1.99.0-${{ runner.os }}-${{ runner.arch }}
+          lookup-only: true
+      - id: pt
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/solana/v1.58/platform-tools
+          key: tool-platform-tools-v1.58-${{ env.PLATFORM_TOOLS_SHA256 }}
+          lookup-only: true
+      - id: registry
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          lookup-only: true
+      - name: Install the tools that are not cached
+        if: steps.sbf.outputs.cache-hit != 'true' || steps.pt.outputs.cache-hit != 'true'
+        run: ./scripts/ci-install-tools.sh
+      - name: Fetch locked crates
+        if: steps.registry.outputs.cache-hit != 'true'
+        run: cargo fetch --locked
+      - uses: actions/cache/save@v4
+        if: steps.sbf.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/cargo-build-sbf
+          key: tool-cargo-build-sbf-4.5.0-rustc1.99.0-${{ runner.os }}-${{ runner.arch }}
+      - uses: actions/cache/save@v4
+        if: steps.pt.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/solana/v1.58/platform-tools
+          key: tool-platform-tools-v1.58-${{ env.PLATFORM_TOOLS_SHA256 }}
+      - uses: actions/cache/save@v4
+        if: steps.registry.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
 
   gate:
     needs: [classify, verify]
