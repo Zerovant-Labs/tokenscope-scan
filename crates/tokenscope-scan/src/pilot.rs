@@ -575,3 +575,28 @@ fn names(list: &[String]) -> String {
         set.into_iter().collect::<Vec<_>>().join(", ")
     }
 }
+
+/// Schema identifier of the JSON document written by [`PilotReport::to_json`].
+pub const PILOT_JSON_SCHEMA: &str = "tokenscope-scan.pilot-report.v1";
+
+#[derive(Serialize)]
+struct PilotDocument<'a> {
+    schema: &'static str,
+    report: &'a PilotReport,
+    rendered: String,
+}
+
+impl PilotReport {
+    /// The report as JSON: `{"schema", "report", "rendered"}`, where `rendered` is exactly the
+    /// text of [`PilotReport::render`]. Pretty-printed, key order fixed, ends with a newline.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(&PilotDocument {
+            schema: PILOT_JSON_SCHEMA,
+            report: self,
+            rendered: self.render(),
+        })
+        .unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
+}

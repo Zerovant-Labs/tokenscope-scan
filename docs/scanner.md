@@ -607,3 +607,17 @@ deduplicated, there is no clock, and the same inputs give identical bytes.
 The synthetic fixture and its expected output are in `fixtures/pilot`; set
 `PILOT_UPDATE_GOLDEN` when running `tests/pilot.rs` to regenerate `report.md`
 after a reviewed change.
+
+### Pilot command
+
+`tokenscope-scan-pilot [--fixture | --scope FILE --scan FILE] [--format json|text] [--out DIR]`
+runs the profile on local files, with no network. It refuses any saved scan whose
+`summary` does not start with `SYNTHETIC` (exit 3); usage and unreadable input exit 2.
+`--out DIR` writes `pilot-report.json` and `pilot-report.md`. The JSON document is
+`{"schema": "tokenscope-scan.pilot-report.v1", "report": {...}, "rendered": "..."}`, where
+`rendered` is exactly the text layout above and `report` carries `profile`, `scope`,
+`scan_matches_scope`, `scan_report_sha256`, `observed_program_sha256`, `items`
+(`kind`, `name`, `disposition` of `assessed`, `inconclusive` or `unassessed`, `case`, `detail`),
+`findings` (`rule_id`, `severity`, `instruction`, `title`, `message`, `evidence`) and `retest`
+(`no_prior_assessment`, `digest_unchanged`, `digest_changed`, `unknown`).
+
