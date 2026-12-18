@@ -32,6 +32,14 @@ Existing evidence: PRs #20 (S11 monitoring), #21 (devnet sample), #22 (S10), #24
 - [ ] **Retries.** At most three attempts, only for 429, 5xx and transport errors (`http_retries_are_bounded_and_only_for_retryable_statuses`, `http_failures_are_errors_that_never_echo_the_endpoint`). Confirm no endpoint text reaches events or state.
 - [ ] **Compatibility.** State saved by `ada0347` is unreadable by earlier revisions; the rollback section keeps state files and warns about repeated sequence numbers. The events sample and its SHA-256 `d4eb4ba9...1af4b0` are unchanged.
 
+## Added after `ada0347` (explainability, reliability, evidence export)
+
+- [ ] **Explanations do not change scores or the wire.** `explain` is derived, adds no field to a saved report, and shares one eligibility rule with the score (`autoscan_explanations_make_eligibility_and_missing_coverage_explicit`, `explanations_change_neither_the_report_nor_its_wire_shape`). `render_text` adds `coverage` lines only for an unscored or partly covered report (`text_output_names_excluded_and_uncovered_instructions`).
+- [ ] **Backups are preserved.** `save` copies an older-layout or unreadable file first and refuses a newer version (`saving_over_an_older_or_unreadable_state_keeps_a_copy_first`).
+- [ ] **Cursors.** Recovery can rewind but not skip or reach pruned events; consumers are bounded; a new consumer after pruning starts at the oldest retained event (`consumer_cursors_can_be_recovered_but_not_skipped_or_lost`).
+- [ ] **Deduplication.** The idempotency key is deterministic and differs when a restore reuses a sequence (`event_keys_are_deterministic_and_survive_a_restore_that_reuses_sequences`).
+- [ ] **Evidence export.** Every decision is recorded; a pin or no authentication cannot reach `verified`; limitations and reproduction steps are present; bytes are deterministic and the format is strict (`verification_evidence_records_every_decision_and_is_portable`, `verification_evidence_reports_authentication_and_lifecycle_gaps_separately`, `verification_evidence_names_each_mismatched_input`).
+
 ## Whole change
 
 - [ ] SCAN-V1 reports and comparisons are unchanged; the new public API is additive (check `git diff 66b3105..ada0347 -- crates/tokenscope-scan/src` for removed or changed report types).

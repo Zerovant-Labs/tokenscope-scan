@@ -59,6 +59,123 @@ pub struct CheckRecord {
     pub outcome: String,
 }
 
+/// Whether a check outcome can support a score. Unrecognized outcomes never do.
+pub fn outcome_is_eligible(outcome: &str) -> bool {
+    matches!(outcome, "ok" | "mismatch" | "reverted")
+}
+
+/// What a check outcome means, in words a reader can act on.
+pub fn outcome_meaning(outcome: &str) -> &'static str {
+    match outcome {
+        "ok" => "An amount was compared on this path and nothing new was found.",
+        "mismatch" => "Observed accounting differed under the fee configuration.",
+        "reverted" => "The fee configuration made the instruction fail; see the finding.",
+        "rejected" => {
+            "The program refused the fee mint with its own error. Excluded from the score."
+        }
+        "prefix-reverted" => {
+            "An earlier step failed, so this instruction was not reached with a fee. Excluded from the score."
+        }
+        "not-compared" => {
+            "The fee replay succeeded but no amount could be compared, so accounting under the fee is unestablished. Excluded from the score."
+        }
+        _ => "Unrecognized outcome. Treated as not eligible for a score.",
+    }
+}
+
+/// Why a report has no score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnscoredReason {
+    /// The checks did not run, so nothing was compared.
+    ChecksDidNotRun,
+    /// The checks ran but recorded no replay with a fee mint.
+    NoFeeReplay,
+    /// Fee replays exist, but none produced an outcome that can support a score.
+    NoEligibleCheck,
+}
+
+/// How the stored score relates to the recorded checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ScoreBasis {
+    /// A score is stored.
+    Scored {
+        /// The stored score, as saved.
+        score: u8,
+        /// Checks whose outcome can support a score.
+        eligible_checks: usize,
+        /// False when a saved score has no eligible check behind it, as in a hand-edited or
+        /// legacy report. The stored value is reported as saved either way.
+        supported_by_checks: bool,
+    },
+    /// No score is stored, and why.
+    Unscored {
+        /// The reason.
+        reason: UnscoredReason,
+    },
+}
+
+/// One recorded check with its eligibility spelled out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckExplanation {
+    /// Instruction checked.
+    pub instruction: String,
+    /// Mint that charged the fee.
+    pub fee_mint: String,
+    /// The recorded outcome string.
+    pub outcome: String,
+    /// Whether the outcome can support a score.
+    pub eligible: bool,
+    /// What the outcome means.
+    pub meaning: &'static str,
+}
+
+/// An instruction whose fee replays all fell outside the score.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExcludedInstruction {
+    /// Instruction.
+    pub instruction: String,
+    /// Distinct recorded outcomes, in first-seen order.
+    pub outcomes: Vec<String>,
+}
+
+/// An instruction that never succeeded with plain mints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnreachedInstruction {
+    /// Instruction.
+    pub instruction: String,
+    /// Last revert reason seen, when recorded.
+    pub reason: Option<String>,
+}
+
+/// Which instructions the evidence does and does not cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoverageExplanation {
+    /// Instructions with at least one eligible fee comparison.
+    pub compared: Vec<String>,
+    /// Instructions with fee replays, none of them eligible.
+    pub excluded: Vec<ExcludedInstruction>,
+    /// Instructions that never succeeded with plain mints, so no fee replay exists.
+    pub not_reached: Vec<UnreachedInstruction>,
+    /// Instructions that succeeded with plain mints but have no recorded fee replay.
+    pub without_fee_replay: Vec<String>,
+}
+
+/// A derived reading of an [`AutoscanReport`]. It adds nothing to the saved report and does not
+/// change any score; every field is computed from what the report already records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AutoscanExplanation {
+    /// Score status and its basis.
+    pub score: ScoreBasis,
+    /// Every check with its eligibility.
+    pub checks: Vec<CheckExplanation>,
+    /// Coverage by instruction.
+    pub coverage: CoverageExplanation,
+    /// Short sentences, in a fixed order, for display.
+    pub summary: Vec<String>,
+}
+
 /// Result of the automatic checks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AutoscanReport {
@@ -97,7 +214,7 @@ impl AutoscanReport {
         self.score = self
             .checks
             .iter()
-            .any(|check| matches!(check.outcome.as_str(), "ok" | "mismatch" | "reverted"))
+            .any(|check| outcome_is_eligible(&check.outcome))
             .then(|| {
                 self.findings.iter().fold(100u8, |score, finding| {
                     score.saturating_sub(match finding.severity.as_str() {
@@ -107,6 +224,149 @@ impl AutoscanReport {
                     })
                 })
             });
+    }
+
+    /// Explain which outcomes count toward the score and which instructions are uncovered.
+    ///
+    /// Historical semantics are untouched: eligibility is the rule `update_score` applies, and
+    /// a stored score is reported exactly as saved.
+    pub fn explain(&self) -> AutoscanExplanation {
+        let checks: Vec<CheckExplanation> = self
+            .checks
+            .iter()
+            .map(|check| CheckExplanation {
+                instruction: check.instruction.clone(),
+                fee_mint: check.fee_mint.clone(),
+                outcome: check.outcome.clone(),
+                eligible: outcome_is_eligible(&check.outcome),
+                meaning: outcome_meaning(&check.outcome),
+            })
+            .collect();
+        let eligible_checks = checks.iter().filter(|c| c.eligible).count();
+        let score = match self.score {
+            Some(score) => ScoreBasis::Scored {
+                score,
+                eligible_checks,
+                supported_by_checks: eligible_checks > 0,
+            },
+            None => ScoreBasis::Unscored {
+                reason: if !self.ran {
+                    UnscoredReason::ChecksDidNotRun
+                } else if checks.is_empty() {
+                    UnscoredReason::NoFeeReplay
+                } else {
+                    UnscoredReason::NoEligibleCheck
+                },
+            },
+        };
+
+        let mut instructions: Vec<&str> = Vec::new();
+        for check in &checks {
+            if !instructions.contains(&check.instruction.as_str()) {
+                instructions.push(&check.instruction);
+            }
+        }
+        let mut compared = Vec::new();
+        let mut excluded = Vec::new();
+        for instruction in instructions {
+            let own: Vec<&CheckExplanation> = checks
+                .iter()
+                .filter(|check| check.instruction == instruction)
+                .collect();
+            if own.iter().any(|check| check.eligible) {
+                compared.push(instruction.to_string());
+            } else {
+                let mut outcomes: Vec<String> = Vec::new();
+                for check in own {
+                    if !outcomes.contains(&check.outcome) {
+                        outcomes.push(check.outcome.clone());
+                    }
+                }
+                excluded.push(ExcludedInstruction {
+                    instruction: instruction.to_string(),
+                    outcomes,
+                });
+            }
+        }
+        let not_reached: Vec<UnreachedInstruction> = self
+            .not_reached
+            .iter()
+            .map(|instruction| UnreachedInstruction {
+                instruction: instruction.clone(),
+                reason: self.not_reached_reasons.get(instruction).cloned(),
+            })
+            .collect();
+        let without_fee_replay: Vec<String> = self
+            .happy_path
+            .iter()
+            .filter(|instruction| {
+                !checks
+                    .iter()
+                    .any(|check| &check.instruction == *instruction)
+            })
+            .cloned()
+            .collect();
+        let coverage = CoverageExplanation {
+            compared,
+            excluded,
+            not_reached,
+            without_fee_replay,
+        };
+
+        let mut summary = Vec::new();
+        summary.push(match &score {
+            ScoreBasis::Scored {
+                score,
+                eligible_checks,
+                supported_by_checks: true,
+            } => format!(
+                "Score {score}/100 comes from {eligible_checks} eligible fee comparison(s) and describes only those."
+            ),
+            ScoreBasis::Scored { score, .. } => format!(
+                "A score of {score}/100 is stored, but no recorded check can support it. Read it as saved, not as evidence."
+            ),
+            ScoreBasis::Unscored {
+                reason: UnscoredReason::ChecksDidNotRun,
+            } => "No score: the automatic checks did not run, so nothing was compared.".into(),
+            ScoreBasis::Unscored {
+                reason: UnscoredReason::NoFeeReplay,
+            } => "No score: the checks ran but recorded no replay with a fee mint.".into(),
+            ScoreBasis::Unscored {
+                reason: UnscoredReason::NoEligibleCheck,
+            } => "No score: every fee replay was excluded or inconclusive, so no accounting comparison was established.".into(),
+        });
+        if !coverage.compared.is_empty() {
+            summary.push(format!("Compared: {}.", coverage.compared.join(", ")));
+        }
+        for item in &coverage.excluded {
+            summary.push(format!(
+                "Excluded from the score: {} ({}).",
+                item.instruction,
+                item.outcomes.join(", ")
+            ));
+        }
+        for item in &coverage.not_reached {
+            summary.push(format!(
+                "Not reached with plain mints: {}{}.",
+                item.instruction,
+                item.reason
+                    .as_deref()
+                    .map(|reason| format!(" ({reason})"))
+                    .unwrap_or_default()
+            ));
+        }
+        if !coverage.without_fee_replay.is_empty() {
+            summary.push(format!(
+                "No fee replay recorded for: {}.",
+                coverage.without_fee_replay.join(", ")
+            ));
+        }
+        AutoscanExplanation {
+            score,
+            checks,
+            coverage,
+            summary,
+        }
     }
 
     /// A report for checks that could not run.

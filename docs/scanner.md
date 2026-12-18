@@ -132,6 +132,20 @@ sink and sends nothing. HTTP reads make at most three attempts, only for 429,
 A state file saved by this revision cannot be read by earlier revisions; see
 [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility).
 
+`save` keeps what it replaces. A file in an older layout is copied beside it as
+`<name>.pre-migration-N`, a file that is not monitor state as
+`<name>.unreadable-N`, and neither copy overwrites an earlier one; a file of a
+newer version is refused and left alone. The state holds at most
+`MAX_CONSUMERS` (64) consumers. A consumer first seen after pruning starts at
+the oldest retained event. `consumer_cursor` reads a cursor and
+`rewind_consumer` moves it back to deliver later events again, for recovery
+after a restore or a lost consumer. It cannot move forward, which would skip
+events, or before events that were pruned. `load` refuses a cursor that
+precedes the retained history. `MonitorEvent::idempotency_key` is the SHA-256 of
+the event's canonical JSON: the same event always has the same key, and a
+restore that reuses a `(subscription, sequence)` for a different event gives a
+different key, so consumers should de-duplicate on the key.
+
 The history has no automatic pruning. Only one
 process may write a state file at a time.
 
@@ -171,8 +185,12 @@ person has decided that history is no longer needed and a copy exists.
   `(subscription, sequence)` that a consumer already received from the newer
   file for a different event. If any event was delivered after the upgrade,
   reset those consumers' cursors for that state, or discard their imports for
-  it, before resuming. Do not rely on `(subscription, sequence)` to
-  de-duplicate across a restore.
+  it, before resuming, using `rewind_consumer` where the history allows it. Do
+  not rely on `(subscription, sequence)` to de-duplicate across a restore;
+  use `MonitorEvent::idempotency_key`.
+- **Copies made by `save`.** Saving over an older-layout file leaves a
+  `.pre-migration-N` copy and over an unreadable file an `.unreadable-N` copy.
+  Keep them with the rest of the backups.
 - **Trust state** is a new file with its own version. Rolling back removes the
   code that reads it; keep the file.
 - **Framework pin.** Restore the previous pin and the Scan lock together. This
@@ -195,6 +213,21 @@ Read `ran` and `note` with the recorded `profiles`, `witness_paths`, `happy_path
 | `rejected` | A program error was classified as refusal of the fee mint. The corresponding note is informational. | No |
 | `prefix-reverted` | An earlier step failed. The target instruction's fee result is inconclusive. | No |
 | `not-compared` | The fee replay succeeded, but no amount could be compared. Accounting under the fee is unestablished. | No |
+
+`AutoscanReport::explain` derives a reading of a saved report without changing
+it or adding a wire field. It lists each check with its eligibility and
+meaning, and it names the instructions that were compared, excluded (replays
+exist but none is eligible), not reached with plain mints (with the last revert
+reason) or reached without a fee replay. A null score gets one of three
+reasons: the checks did not run, they recorded no fee replay, or every replay
+was excluded. A stored score that no recorded check supports is shown as saved
+and flagged `supported_by_checks: false`. An outcome the reader does not
+recognize is never eligible. `render_text` adds `coverage` lines after the
+existing score line only when the score is null or something is excluded, not
+reached or without a fee replay; a fully covered, scored report prints as
+before. `SourceBinaryGap::explain`, `ReportFreshness::explain` and
+`MonitorEvent::explain` give the same plain wording for build and monitoring
+outcomes, and none of them treats unknown or unavailable as unchanged.
 
 The producer emits a numeric `score` only with at least one eligible check. It starts at 100 and subtracts 25 per error finding and 10 per warning finding, flooring at zero. Informational notes carry no deduction. A skipped report and a completed report containing only ineligible outcomes both have a null score. Preserve the check strings, reasons and findings in either case. A legacy omission leaves scoring evidence unavailable. A score of 100 describes only the recorded fee comparisons. Other instructions, extensions, configurations and issuer policies require their own evidence.
 
@@ -268,6 +301,44 @@ of those signed bytes then anchors the same checks as `verify_release_evidence`.
 A valid signature shows only that the holder of the trusted key signed those
 bytes. Scan does not decide whose key it is. Verification uses `ring`, which
 the HTTP client already includes.
+
+### Verification evidence export
+
+`export_verification_evidence` runs every release check on caller-supplied
+bytes and records each decision instead of stopping at the first problem. The
+result is `VerificationEvidence` version 1 (`EVIDENCE_VERSION`), a JSON record
+built from the existing S10 structures: the attested `BuildAttestation`, the
+declared `DependencyManifest`, the Framework commit the lockfile actually
+resolves and the `SourceBinaryComparison`. It also carries the SHA-256 of every
+supplied artifact, the program address, cluster and observed digest, the
+authentication method, its limitations and reproduction steps. It contains no
+secrets and no file paths, and the same inputs give the same bytes.
+`sha256()` cites a record. `from_json` refuses unknown fields and other versions.
+
+Decisions, in a fixed order: `attestation_authentication`, `release_lifecycle`,
+`attestation_format`, `dependency_manifest_digest`, `lockfile_digest`,
+`build_configuration_digest`, `framework_revision`, `build_subject` and
+`source_to_binary`. Each is `pass`, `fail` or `unverifiable`. The verdict is
+`failed` if any decision failed, `verified` only if every decision passed, and
+`unverifiable` otherwise. The caller chooses how the attestation is
+authenticated: `Signature` (a trusted key, a time and a signature), `Pin` (a
+SHA-256 obtained elsewhere) or `None`. A pin or no authentication leaves
+`release_lifecycle` unverifiable, because neither supplies a signer, a clock or
+revocation data, so such a record cannot reach `verified`. A signature that
+verifies but whose release is expired, revoked or superseded passes
+`attestation_authentication` and fails `release_lifecycle`. A revoked key, an
+unlisted signer or empty trust fails authentication and leaves the lifecycle
+unverifiable.
+
+The limitations in every record say that a valid signature shows only that the
+holder of the trusted key signed those bytes, that Scan built nothing, that the
+report, trust and clock are the caller's to authenticate, and that evidence
+made with synthetic or test keys must not be presented as verification of a
+real publisher. The reproduction steps are derived from the attestation:
+obtain the source at the attested revision, use the recorded build runtime and
+configuration, build with the recorded lockfile, remove trailing zero bytes,
+hash the result and compare it with the deployed digest. Scan runs none of
+them. The tests use synthetic keys only.
 
 ### Publisher key lifecycle
 
@@ -467,6 +538,21 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
 | Framework verification | Framework CI run 50230965775 on #45 (gate, classify, audit, framework) and push run 50232138008 on main, as reported by the Framework worker; the main push run was confirmed complete and successful. |
 | Fixtures | Framework's `fixtures/SHA256SUMS` now lists 11 ELFs. The additions are test-only faulty escrows that are not registered targets. The six production hashes are unchanged. Scan CI rebuilds and verifies the pinned fixtures. |
+| Rollback | Restore the previous Framework pin and Scan lock together. This does not touch monitor state; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). |
+
+## Framework revision e38ccc2 alignment
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Producer and consumer | `tokenscope-framework` PR #46 → `tokenscope-scan` |
+| Scan base | `3177a872384797c5e104816f773c2cefce5080a2` |
+| Previous Framework revision | `8566c88670be339bf5f238c82002903bd6f90a5f` |
+| Selected Framework revision | `e38ccc28c20ba9753cbc331b6188c43c307a4f5b` |
+| Scan `Cargo.lock` SHA-256 | `934556e3bb7edfbdf764d2887c22276b20eed0d452e67ecb2dbeda0fcd052329` |
+| Interface versions | SCAN-V1, declaration identity v1, monitor events v1 and verification evidence v1, unchanged |
+| Changed semantics | None in Scan. Between the two revisions `tokenscope-adapter` and `tokenscope-executor` are unchanged. `tokenscope-model` gains additions only: a generic economic-model declaration module and position diagnostics (no deleted lines, no manifest change). Scan uses none of them. Customer-specific economic assurance stays blocked until a customer model is supplied. |
+| Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
+| Framework verification | Framework main at `e38ccc2` completed its CI successfully (checked by Scan); the Framework worker reported audit, classify, framework and gate passing on PR #46. Scan CI rebuilds and verifies the pinned fixtures. |
 | Rollback | Restore the previous Framework pin and Scan lock together. This does not touch monitor state; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). |
 
 ## Scan dependency advisory review
