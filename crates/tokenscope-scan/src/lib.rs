@@ -239,7 +239,7 @@ pub struct DependencyManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseAttestation {
-    /// Attestation schema. The verifier accepts version 1.
+    /// Attestation schema. Version 1 has no validity window; version 2 adds one.
     pub schema_version: u32,
     /// Release identifier in the trusted publisher's namespace.
     pub release: String,
@@ -247,6 +247,12 @@ pub struct ReleaseAttestation {
     pub build: BuildAttestation,
     /// SHA-256 of the exact dependency manifest bytes.
     pub dependency_manifest_sha256: String,
+    /// Unix seconds when the publisher issued this release. Required by version 2, absent in 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_at: Option<u64>,
+    /// Unix seconds when the release stops being valid. Required by version 2, absent in 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// The authenticated release, manifest and digest checked against local inputs.
@@ -321,7 +327,13 @@ fn check_release(
     build_config_bytes: &[u8],
 ) -> Result<VerifiedRelease, ReleaseEvidenceError> {
     let attestation: ReleaseAttestation = serde_json::from_slice(attestation_bytes)?;
-    if attestation.schema_version != 1 || attestation.release.trim().is_empty() {
+    let window = (attestation.issued_at, attestation.expires_at);
+    let valid_window = match attestation.schema_version {
+        1 => window == (None, None),
+        2 => matches!(window, (Some(issued), Some(expires)) if issued < expires),
+        _ => false,
+    };
+    if !valid_window || attestation.release.trim().is_empty() {
         return Err(ReleaseEvidenceError::InvalidRelease);
     }
     if attestation.dependency_manifest_sha256 != hex(&Sha256::digest(dependency_manifest_bytes)) {
@@ -627,6 +639,195 @@ pub fn verify_signed_release_evidence(
     Ok(SignedRelease {
         release,
         publisher: publisher.address(),
+    })
+}
+
+/// One publisher key and the period in which it may issue releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PublisherKey {
+    key: TrustedPublisher,
+    not_before: u64,
+    not_after: Option<u64>,
+    revoked: bool,
+}
+
+/// Publisher keys, revocations and supersessions the caller trusts, with no clock or network.
+///
+/// Rotation is a new key whose `not_before` follows the old key's `not_after`. Build this from
+/// an authenticated owner channel and rebuild it whenever that channel publishes a change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PublisherTrust {
+    keys: Vec<PublisherKey>,
+    revoked_releases: Vec<String>,
+    superseded: Vec<(String, String)>,
+}
+
+impl PublisherTrust {
+    /// Trust `key` (base58) for releases issued from `not_before` until `not_after`, exclusive.
+    pub fn add_key(
+        &mut self,
+        key: &str,
+        not_before: u64,
+        not_after: Option<u64>,
+    ) -> Result<(), PublisherKeyError> {
+        self.keys.push(PublisherKey {
+            key: TrustedPublisher::from_base58(key)?,
+            not_before,
+            not_after,
+            revoked: false,
+        });
+        Ok(())
+    }
+
+    /// Distrust every release the key signed, whatever its dates. A signer controls the dates
+    /// it writes, so a revoked key cannot be cleared by an earlier `issued_at`. An unknown key
+    /// is remembered as revoked.
+    pub fn revoke_key(&mut self, key: &str) -> Result<(), PublisherKeyError> {
+        let key = TrustedPublisher::from_base58(key)?;
+        let mut known = false;
+        for entry in self.keys.iter_mut().filter(|entry| entry.key == key) {
+            entry.revoked = true;
+            known = true;
+        }
+        if !known {
+            self.keys.push(PublisherKey {
+                key,
+                not_before: 0,
+                not_after: None,
+                revoked: true,
+            });
+        }
+        Ok(())
+    }
+
+    /// Distrust one attestation, named by the SHA-256 of its exact bytes.
+    pub fn revoke_release(&mut self, attestation_sha256: &str) {
+        self.revoked_releases.push(attestation_sha256.into());
+    }
+
+    /// Record that a later release replaces the attestation named by its SHA-256.
+    pub fn supersede_release(&mut self, attestation_sha256: &str, successor_release: &str) {
+        self.superseded
+            .push((attestation_sha256.into(), successor_release.into()));
+    }
+}
+
+/// Why a release was not accepted at a given time.
+#[derive(Debug, thiserror::Error)]
+pub enum ReleaseLifecycleError {
+    /// No trusted key produced a valid signature over these bytes.
+    #[error("release signature does not verify under any trusted publisher key")]
+    Signature,
+    /// The signing key has been revoked.
+    #[error("the signing key has been revoked")]
+    KeyRevoked,
+    /// The attestation is version 1 and carries no validity window.
+    #[error("the attestation has no validity window")]
+    NoValidityWindow,
+    /// The release was issued before the key's period began or after it ended.
+    #[error("the release was issued outside the signing key's period")]
+    KeyNotValidForIssuance,
+    /// The attestation was revoked by its digest.
+    #[error("the release attestation has been revoked")]
+    ReleaseRevoked,
+    /// A later release replaces this one.
+    #[error("the release has been superseded by {0}")]
+    Superseded(String),
+    /// The release is not yet valid at the supplied time.
+    #[error("the release is not valid until {0}")]
+    NotYetValid(u64),
+    /// The release expired at or before the supplied time.
+    #[error("the release expired at {0}")]
+    Expired(u64),
+    /// The signed attestation did not match the local evidence.
+    #[error(transparent)]
+    Release(#[from] ReleaseEvidenceError),
+}
+
+/// The exact local bytes a release is checked against.
+#[derive(Debug, Clone, Copy)]
+pub struct ReleaseInputs<'a> {
+    /// Release attestation JSON, exactly as signed.
+    pub attestation: &'a [u8],
+    /// Dependency manifest JSON.
+    pub dependency_manifest: &'a [u8],
+    /// The `Cargo.lock` that builds the release.
+    pub lockfile: &'a [u8],
+    /// The build configuration.
+    pub build_config: &'a [u8],
+}
+
+/// Verify a signed release against trusted keys at `now` (Unix seconds from the caller).
+///
+/// The signature, the local evidence and then the lifecycle are checked in that order, so a
+/// forged or unmatched release is never reported as merely expired. Lifecycle needs a version 2
+/// attestation. `issued_at` and `expires_at` are the signer's own statements; revocation is
+/// the control for a compromised key.
+pub fn verify_release_lifecycle(
+    report: &ScanReport,
+    trust: &PublisherTrust,
+    now: u64,
+    signature: &[u8],
+    inputs: &ReleaseInputs<'_>,
+) -> Result<SignedRelease, ReleaseLifecycleError> {
+    let ReleaseInputs {
+        attestation: attestation_bytes,
+        dependency_manifest: dependency_manifest_bytes,
+        lockfile: lockfile_bytes,
+        build_config: build_config_bytes,
+    } = *inputs;
+    let mut message = RELEASE_SIGNATURE_DOMAIN.to_vec();
+    message.extend_from_slice(attestation_bytes);
+    let signers: Vec<&PublisherKey> = trust
+        .keys
+        .iter()
+        .filter(|entry| {
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, entry.key.key)
+                .verify(&message, signature)
+                .is_ok()
+        })
+        .collect();
+    let Some(signer) = signers.first() else {
+        return Err(ReleaseLifecycleError::Signature);
+    };
+    if signers.iter().any(|entry| entry.revoked) {
+        return Err(ReleaseLifecycleError::KeyRevoked);
+    }
+    let digest = hex(&Sha256::digest(attestation_bytes));
+    let release = check_release(
+        report,
+        &digest,
+        attestation_bytes,
+        dependency_manifest_bytes,
+        lockfile_bytes,
+        build_config_bytes,
+    )?;
+    let (Some(issued_at), Some(expires_at)) = (
+        release.attestation.issued_at,
+        release.attestation.expires_at,
+    ) else {
+        return Err(ReleaseLifecycleError::NoValidityWindow);
+    };
+    if !signers.iter().any(|entry| {
+        issued_at >= entry.not_before && entry.not_after.is_none_or(|end| issued_at < end)
+    }) {
+        return Err(ReleaseLifecycleError::KeyNotValidForIssuance);
+    }
+    if trust.revoked_releases.contains(&digest) {
+        return Err(ReleaseLifecycleError::ReleaseRevoked);
+    }
+    if let Some((_, successor)) = trust.superseded.iter().find(|(old, _)| *old == digest) {
+        return Err(ReleaseLifecycleError::Superseded(successor.clone()));
+    }
+    if now < issued_at {
+        return Err(ReleaseLifecycleError::NotYetValid(issued_at));
+    }
+    if now >= expires_at {
+        return Err(ReleaseLifecycleError::Expired(expires_at));
+    }
+    Ok(SignedRelease {
+        release,
+        publisher: signer.key.address(),
     })
 }
 
@@ -1419,7 +1620,8 @@ pub const MAX_CONFIGURATION_ACCOUNTS: usize = 32;
 pub struct Subscription {
     /// Identifier, never reused within one state file.
     pub id: String,
-    /// Latest known value of each field. Slot 0 marks values taken from the saved report.
+    /// Latest known value of each field. Slot 0 marks values never read at a finalized slot;
+    /// an accepted report keeps the highest slot already seen.
     pub known: ProgramObservation,
     /// Accounts whose owner and data form the configuration digest.
     pub configuration_accounts: Vec<String>,
@@ -1627,7 +1829,13 @@ impl Monitor {
         {
             return Err(MonitorError::TargetMismatch);
         }
-        self.subscriptions[index].known = known;
+        // Keep the highest slot already seen, so a lagging node cannot replace the baseline
+        // of a newly accepted report with older state.
+        let seen = self.subscriptions[index].known.observed_slot;
+        self.subscriptions[index].known = ProgramObservation {
+            observed_slot: seen,
+            ..known
+        };
         self.subscriptions[index].report_freshness = ReportFreshness::Current;
         self.first_read(index, source);
         Ok(())

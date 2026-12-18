@@ -98,6 +98,15 @@ hide a later change. A read at the same or an earlier slot is ignored. An
 repeated failures add nothing. RPC error text is not stored, because it can
 contain a private endpoint URL.
 
+A lagging node cannot rewind the history: `accept_report` keeps the highest
+slot already seen, so older state served after a report is accepted is ignored.
+Existing state files load unchanged. A closed program or ProgramData is
+recorded as a change, and malformed account data is recorded once as
+`unverifiable`, never as unchanged. These cases, rate limits (HTTP 429 and 5xx
+with retry), malformed JSON, an RPC error object, a missing slot, a wrong
+account count and bad base64 are covered by deterministic tests against a mock
+source and a loopback HTTP stand-in. Only loopback is contacted.
+
 The history grows with each change and has no automatic pruning. Only one
 process may write a state file at a time.
 
@@ -200,6 +209,36 @@ of those signed bytes then anchors the same checks as `verify_release_evidence`.
 A valid signature shows only that the holder of the trusted key signed those
 bytes. Scan does not decide whose key it is. Verification uses `ring`, which
 the HTTP client already includes.
+
+### Publisher key lifecycle
+
+`verify_release_lifecycle` verifies a signed release at a time the caller
+supplies, in Unix seconds, against a `PublisherTrust` the caller builds from an
+authenticated owner channel. Scan reads no clock and fetches nothing, so the
+caller rebuilds the trust when the channel publishes a change.
+
+- **Attestation version 2** adds `issued_at` and `expires_at`. Version 1 has
+  neither, and version 2 requires both with `issued_at` before `expires_at`.
+  Version 1 still verifies through the earlier functions and fails here with
+  `NoValidityWindow`.
+- **Rotation.** Each key has a `not_before` and an optional `not_after`. A
+  release is accepted only when its `issued_at` falls in its signing key's
+  period. A retired key cannot issue later releases, and a new key cannot
+  reach back before its start. Releases a retired key issued in its period stay
+  valid until they expire.
+- **Revocation of a key** rejects every release it signed, whatever dates they
+  claim, because a signer writes its own dates. Revoking a key that was never
+  listed also rejects it.
+- **Revocation and supersession of a release** name the SHA-256 of the exact
+  attestation bytes. A superseded release reports its successor's identifier.
+- **Order of checks:** signature, key revocation, local evidence, validity window
+  present, key period, release revocation, supersession, not yet valid, expired. A
+  forged or mismatched release is therefore never reported as merely expired.
+
+Expiry and supersession rest on `issued_at`, `expires_at` and the caller's
+clock and trust data. Rotation does not protect against a retired key that was
+never revoked and issues a backdated release; revoke a key that is suspected.
+The tests use synthetic keys only.
 
 ### Evidence status
 
