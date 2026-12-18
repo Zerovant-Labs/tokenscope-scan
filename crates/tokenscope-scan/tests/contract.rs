@@ -1542,7 +1542,7 @@ fn revoked_keys_and_releases_are_rejected_whatever_the_dates_say() {
     assert!(lifecycle(&trust, NOW, 1, &release).is_ok());
 
     let mut revoked_release = trust.clone();
-    revoked_release.revoke_release(&digest);
+    revoked_release.revoke_release(&digest).unwrap();
     assert!(matches!(
         lifecycle(&revoked_release, NOW, 1, &release),
         Err(E::ReleaseRevoked)
@@ -1582,7 +1582,7 @@ fn expired_superseded_and_unwindowed_releases_are_distinct_failures() {
     ));
 
     let digest = format!("{:x}", Sha256::digest(&release.attestation));
-    trust.supersede_release(&digest, "release-b");
+    trust.supersede_release(&digest, "release-b").unwrap();
     match lifecycle(&trust, NOW, 1, &release) {
         Err(E::Superseded(by)) => assert_eq!(by, "release-b"),
         other => panic!("{other:?}"),
@@ -1909,4 +1909,834 @@ fn monitor_over_a_rate_limited_node_reports_one_gap_and_keeps_history() {
         "{state}"
     );
     assert_eq!(monitor.events_after(0).len(), 1);
+}
+
+fn trust_with(keys: &[(u8, u64, Option<u64>)]) -> tokenscope_scan::PublisherTrust {
+    let mut trust = tokenscope_scan::PublisherTrust::default();
+    for (seed, from, until) in keys {
+        trust.add_key(&address(*seed), *from, *until).unwrap();
+    }
+    trust
+}
+
+fn digest_of(release: &Release) -> String {
+    format!("{:x}", Sha256::digest(&release.attestation))
+}
+
+#[test]
+fn key_periods_include_their_start_exclude_their_end_and_may_overlap_across_keys() {
+    use tokenscope_scan::{ReleaseLifecycleError as E, TrustRecordError};
+
+    // Key 1 until 3000 and key 2 from 2500: both may issue in the overlap.
+    let trust = trust_with(&[(1, 0, Some(3_000)), (2, 2_500, None)]);
+    let at = |issued: u64, seed: u8| {
+        lifecycle(
+            &trust,
+            NOW,
+            seed,
+            &lifecycle_release(Some((issued, 9_000)), "r"),
+        )
+    };
+    assert!(at(2_999, 1).is_ok());
+    assert!(matches!(at(3_000, 1), Err(E::KeyNotValidForIssuance)));
+    assert!(matches!(at(2_499, 2), Err(E::KeyNotValidForIssuance)));
+    assert!(at(2_500, 2).is_ok());
+    assert!(at(2_750, 1).is_ok() && at(2_750, 2).is_ok());
+
+    // One key may hold adjacent periods, never overlapping ones or an empty one.
+    let mut one = trust_with(&[(1, 0, Some(100))]);
+    assert!(one.add_key(&address(1), 100, None).is_ok());
+    assert_eq!(
+        one.add_key(&address(1), 50, Some(150)),
+        Err(TrustRecordError::OverlappingPeriods)
+    );
+    assert_eq!(
+        one.add_key(&address(1), 500, None),
+        Err(TrustRecordError::OverlappingPeriods)
+    );
+    assert_eq!(
+        one.add_key(&address(2), 10, Some(10)),
+        Err(TrustRecordError::EmptyPeriod)
+    );
+    assert_eq!(
+        one.add_key(&address(2), 10, Some(9)),
+        Err(TrustRecordError::EmptyPeriod)
+    );
+}
+
+#[test]
+fn trust_records_reject_malformed_input_and_change_nothing() {
+    use tokenscope_scan::{PublisherTrust, TrustRecordError as R};
+
+    let mut trust = PublisherTrust::default();
+    let before = trust.clone();
+    assert_eq!(trust.add_key("not a key", 0, None), Err(R::InvalidKey));
+    assert_eq!(trust.add_key("1111", 0, None), Err(R::InvalidKey));
+    assert_eq!(trust.revoke_key(""), Err(R::InvalidKey));
+    let upper = "A".repeat(64);
+    for bad in ["", "abc", upper.as_str(), &"g".repeat(64)] {
+        assert_eq!(trust.revoke_release(bad), Err(R::InvalidDigest));
+        assert_eq!(trust.supersede_release(bad, "next"), Err(R::InvalidDigest));
+    }
+    let digest = "a".repeat(64);
+    for bad in ["", "  ", "tab\there", &"x".repeat(129)] {
+        assert_eq!(
+            trust.supersede_release(&digest, bad),
+            Err(R::InvalidSuccessor)
+        );
+    }
+    assert_eq!(trust, before);
+    assert!(trust.is_empty());
+}
+
+#[test]
+fn revocation_outranks_periods_listings_and_every_other_outcome() {
+    use tokenscope_scan::{PublisherTrust, ReleaseLifecycleError as E};
+
+    let release = lifecycle_release(Some((2_000, 9_000)), "r");
+    let digest = digest_of(&release);
+
+    // A revoked key wins over a valid period, a superseded release and an expired release.
+    let mut trust = trust_with(&[(1, 0, Some(4_000))]);
+    trust.supersede_release(&digest, "next").unwrap();
+    trust.revoke_key(&address(1)).unwrap();
+    trust.revoke_key(&address(1)).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &release),
+        Err(E::KeyRevoked)
+    ));
+    assert!(matches!(
+        lifecycle(&trust, 99_999, 1, &release),
+        Err(E::KeyRevoked)
+    ));
+    // Adding the key again afterwards does not restore it.
+    trust.add_key(&address(1), 5_000, None).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &release),
+        Err(E::KeyRevoked)
+    ));
+    // Revoking before listing is the same.
+    let mut early = PublisherTrust::default();
+    early.revoke_key(&address(1)).unwrap();
+    early.add_key(&address(1), 0, None).unwrap();
+    assert!(matches!(
+        lifecycle(&early, NOW, 1, &release),
+        Err(E::KeyRevoked)
+    ));
+    // A revoked release outranks supersession and expiry; supersession outranks expiry.
+    let mut trust = trust_with(&[(1, 0, None)]);
+    trust.supersede_release(&digest, "next").unwrap();
+    assert!(matches!(
+        lifecycle(&trust, 99_999, 1, &release),
+        Err(E::Superseded(_))
+    ));
+    trust.revoke_release(&digest).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, 99_999, 1, &release),
+        Err(E::ReleaseRevoked)
+    ));
+    // Revoking one release leaves a different release by the same key alone.
+    let other = lifecycle_release(Some((2_000, 9_000)), "other");
+    assert!(lifecycle(&trust, NOW, 1, &other).is_ok());
+}
+
+#[test]
+fn supersession_must_be_consistent() {
+    use tokenscope_scan::{ReleaseLifecycleError as E, TrustRecordError as R};
+
+    let release = lifecycle_release(Some((2_000, 9_000)), "release-a");
+    let digest = digest_of(&release);
+    let mut trust = trust_with(&[(1, 0, None)]);
+    trust.supersede_release(&digest, "release-b").unwrap();
+    // Recording the same pair again is harmless; a different successor is a conflict.
+    assert!(trust.supersede_release(&digest, "release-b").is_ok());
+    assert_eq!(
+        trust.supersede_release(&digest, "release-c"),
+        Err(R::ConflictingSupersession)
+    );
+    match lifecycle(&trust, NOW, 1, &release) {
+        Err(E::Superseded(by)) => assert_eq!(by, "release-b"),
+        other => panic!("{other:?}"),
+    }
+    // A release recorded as superseded by itself is bad trust data, not a valid release.
+    let mut circular = trust_with(&[(1, 0, None)]);
+    circular.supersede_release(&digest, "release-a").unwrap();
+    assert!(matches!(
+        lifecycle(&circular, NOW, 1, &release),
+        Err(E::InconsistentTrust)
+    ));
+}
+
+#[test]
+fn missing_or_unrelated_trust_fails_closed() {
+    use tokenscope_scan::{PublisherTrust, ReleaseLifecycleError as E};
+
+    let release = lifecycle_release(Some((2_000, 9_000)), "r");
+    assert!(matches!(
+        lifecycle(&PublisherTrust::default(), NOW, 1, &release),
+        Err(E::NoTrustEvidence)
+    ));
+    // Trust for other publishers, or only revocations, never accepts an unlisted identity.
+    assert!(matches!(
+        lifecycle(&trust_with(&[(2, 0, None)]), NOW, 1, &release),
+        Err(E::Signature)
+    ));
+    let mut revocations = PublisherTrust::default();
+    revocations.revoke_release(&digest_of(&release)).unwrap();
+    assert!(matches!(
+        lifecycle(&revocations, NOW, 1, &release),
+        Err(E::Signature)
+    ));
+}
+
+#[test]
+fn clock_boundaries_are_exact() {
+    use tokenscope_scan::ReleaseLifecycleError as E;
+
+    let trust = trust_with(&[(1, 0, None)]);
+    let release = lifecycle_release(Some((2_000, 6_000)), "r");
+    let at = |now| lifecycle(&trust, now, 1, &release);
+    assert!(matches!(at(0), Err(E::NotYetValid(2_000))));
+    assert!(matches!(at(1_999), Err(E::NotYetValid(2_000))));
+    assert!(at(2_000).is_ok());
+    assert!(at(5_999).is_ok());
+    assert!(matches!(at(6_000), Err(E::Expired(6_000))));
+    assert!(matches!(at(u64::MAX), Err(E::Expired(6_000))));
+    // The largest representable window still works at its start.
+    let wide = lifecycle_release(Some((0, u64::MAX)), "wide");
+    assert!(lifecycle(&trust, 0, 1, &wide).is_ok());
+    assert!(lifecycle(&trust, u64::MAX - 1, 1, &wide).is_ok());
+    assert!(matches!(
+        lifecycle(&trust, u64::MAX, 1, &wide),
+        Err(E::Expired(_))
+    ));
+}
+
+#[test]
+fn a_signed_release_cannot_be_replayed_for_another_target_or_altered_evidence() {
+    use tokenscope_scan::{
+        BuildEvidenceError, ReleaseEvidenceError as Ev, ReleaseLifecycleError as E,
+    };
+
+    let trust = trust_with(&[(1, 0, None)]);
+    let release = lifecycle_release(Some((2_000, 9_000)), "r");
+    assert!(lifecycle(&trust, NOW, 1, &release).is_ok());
+    let signature = sign_release(1, &release.attestation);
+    let inputs = |release: &Release| {
+        move |report: &ScanReport,
+              attestation: &[u8],
+              manifest: &[u8],
+              lock: &[u8],
+              config: &[u8]| {
+            let _ = release;
+            tokenscope_scan::verify_release_lifecycle(
+                report,
+                &trust_with(&[(1, 0, None)]),
+                NOW,
+                &signature,
+                &tokenscope_scan::ReleaseInputs {
+                    attestation,
+                    dependency_manifest: manifest,
+                    lockfile: lock,
+                    build_config: config,
+                },
+            )
+        }
+    };
+    let verify = inputs(&release);
+    let (att, dep) = (&release.attestation[..], &release.dependencies[..]);
+
+    // Same signature, another program or another binary: the release names a different target.
+    let mut elsewhere = release.profile.clone();
+    elsewhere.address = Some(Monitored::key(9));
+    assert!(matches!(
+        verify(&elsewhere, att, dep, SYNTHETIC_LOCK, LIFECYCLE_CONFIG),
+        Err(E::Release(Ev::Build(BuildEvidenceError::SubjectMismatch)))
+    ));
+    let mut upgraded = release.profile.clone();
+    upgraded.program.as_mut().unwrap().elf_sha256 = "9".repeat(64);
+    assert!(matches!(
+        verify(&upgraded, att, dep, SYNTHETIC_LOCK, LIFECYCLE_CONFIG),
+        Err(E::Release(Ev::Build(BuildEvidenceError::SubjectMismatch)))
+    ));
+    let mut other_cluster = release.profile.clone();
+    other_cluster.cluster = Some(Cluster::Testnet);
+    assert!(matches!(
+        verify(&other_cluster, att, dep, SYNTHETIC_LOCK, LIFECYCLE_CONFIG),
+        Err(E::Release(Ev::Build(BuildEvidenceError::SubjectMismatch)))
+    ));
+    // The signature binds the exact attestation bytes, including the release identifier.
+    let renamed = String::from_utf8(release.attestation.clone())
+        .unwrap()
+        .replace("\"release\":\"r\"", "\"release\":\"s\"");
+    assert_ne!(renamed.as_bytes(), att);
+    assert!(matches!(
+        verify(
+            &release.profile,
+            renamed.as_bytes(),
+            dep,
+            SYNTHETIC_LOCK,
+            LIFECYCLE_CONFIG
+        ),
+        Err(E::Signature)
+    ));
+    // Swapped manifest, lockfile or configuration do not match what was signed.
+    assert!(matches!(
+        verify(
+            &release.profile,
+            att,
+            b"{}",
+            SYNTHETIC_LOCK,
+            LIFECYCLE_CONFIG
+        ),
+        Err(E::Release(Ev::ArtifactDigest("dependency manifest")))
+    ));
+    assert!(matches!(
+        verify(
+            &release.profile,
+            att,
+            dep,
+            b"version = 4\n",
+            LIFECYCLE_CONFIG
+        ),
+        Err(E::Release(Ev::ArtifactDigest("Cargo.lock")))
+    ));
+    assert!(matches!(
+        verify(&release.profile, att, dep, SYNTHETIC_LOCK, b"other"),
+        Err(E::Release(Ev::ArtifactDigest("build configuration")))
+    ));
+    // Replaying the same release after its window closes gains nothing.
+    assert!(matches!(
+        lifecycle(&trust, 9_000, 1, &release),
+        Err(E::Expired(9_000))
+    ));
+}
+
+#[test]
+fn legacy_and_windowed_attestations_stay_separate() {
+    use tokenscope_scan::{ReleaseEvidenceError as Ev, ReleaseLifecycleError as E};
+
+    let trust = trust_with(&[(1, 0, None)]);
+    let legacy = lifecycle_release(None, "legacy");
+    // Readable by the earlier API, unable to satisfy the lifecycle.
+    assert!(
+        tokenscope_scan::verify_release_evidence(
+            &legacy.profile,
+            &digest_of(&legacy),
+            &legacy.attestation,
+            &legacy.dependencies,
+            SYNTHETIC_LOCK,
+            LIFECYCLE_CONFIG,
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &legacy),
+        Err(E::NoValidityWindow)
+    ));
+    // A version 1 claim with a window, or a version 2 claim without one, is invalid.
+    let mut hybrid = lifecycle_release(Some((2_000, 9_000)), "hybrid");
+    let mut json: Value = serde_json::from_slice(&hybrid.attestation).unwrap();
+    json["schema_version"] = json!(1);
+    hybrid.attestation = serde_json::to_vec(&json).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &hybrid),
+        Err(E::Release(Ev::InvalidRelease))
+    ));
+    let mut bare = lifecycle_release(None, "bare");
+    let mut json: Value = serde_json::from_slice(&bare.attestation).unwrap();
+    json["schema_version"] = json!(2);
+    bare.attestation = serde_json::to_vec(&json).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &bare),
+        Err(E::Release(Ev::InvalidRelease))
+    ));
+}
+
+#[test]
+fn trust_state_round_trips_in_a_stable_order_and_refuses_bad_input() {
+    use tokenscope_scan::{
+        PublisherTrust, TRUST_VERSION, TrustRecordError as R, TrustStateError as S,
+    };
+
+    let digest = "b".repeat(64);
+    let mut trust = trust_with(&[(2, 3_000, None), (1, 0, Some(3_000))]);
+    trust.revoke_key(&address(5)).unwrap();
+    trust.revoke_release(&digest).unwrap();
+    trust.supersede_release(&"c".repeat(64), "next").unwrap();
+    let bytes = trust.to_json();
+    assert_eq!(PublisherTrust::from_json(&bytes).unwrap(), trust);
+    // Insertion order does not change the bytes.
+    let mut reordered = trust_with(&[(1, 0, Some(3_000)), (2, 3_000, None)]);
+    reordered
+        .supersede_release(&"c".repeat(64), "next")
+        .unwrap();
+    reordered.revoke_release(&digest).unwrap();
+    reordered.revoke_key(&address(5)).unwrap();
+    assert_eq!(reordered.to_json(), bytes);
+    let state: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(state["version"], TRUST_VERSION);
+    assert_eq!(state["keys"][0]["key"], address(1).min(address(2)));
+
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut state = state.clone();
+        edit(&mut state);
+        PublisherTrust::from_json(state.to_string().as_bytes())
+    };
+    assert!(matches!(
+        load(&|s| s["version"] = json!(2)),
+        Err(S::UnsupportedVersion)
+    ));
+    assert!(matches!(
+        load(&|s| s["extra"] = json!(1)),
+        Err(S::Malformed(_))
+    ));
+    assert!(matches!(
+        load(&|s| {
+            s.as_object_mut().unwrap().remove("keys");
+        }),
+        Err(S::Malformed(_))
+    ));
+    assert!(matches!(
+        load(&|s| s["keys"][0]["extra"] = json!(1)),
+        Err(S::Malformed(_))
+    ));
+    assert!(matches!(
+        load(&|s| s["keys"][0]["key"] = json!("bad")),
+        Err(S::Record(R::InvalidKey))
+    ));
+    assert!(matches!(
+        load(&|s| {
+            let k = s["keys"][0].clone();
+            s["keys"].as_array_mut().unwrap().push(k)
+        }),
+        Err(S::Record(R::OverlappingPeriods))
+    ));
+    assert!(matches!(
+        load(&|s| {
+            let k = s["revoked_keys"][0].clone();
+            s["revoked_keys"].as_array_mut().unwrap().push(k)
+        }),
+        Err(S::Record(R::Duplicate))
+    ));
+    assert!(matches!(
+        load(&|s| {
+            let k = s["revoked_releases"][0].clone();
+            s["revoked_releases"].as_array_mut().unwrap().push(k)
+        }),
+        Err(S::Record(R::Duplicate))
+    ));
+    assert!(matches!(
+        load(&|s| s["revoked_releases"][0] = json!("XYZ")),
+        Err(S::Record(R::InvalidDigest))
+    ));
+    assert!(matches!(
+        load(&|s| {
+            let mut k = s["superseded"][0].clone();
+            k["successor"] = json!("other");
+            s["superseded"].as_array_mut().unwrap().push(k)
+        }),
+        Err(S::Record(R::Duplicate))
+    ));
+    assert!(matches!(
+        PublisherTrust::from_json(b"{"),
+        Err(S::Malformed(_))
+    ));
+    assert!(matches!(
+        PublisherTrust::from_json(b""),
+        Err(S::Malformed(_))
+    ));
+    // An empty but well-formed state loads as no trust, which verification then refuses.
+    let empty = PublisherTrust::default().to_json();
+    assert!(PublisherTrust::from_json(&empty).unwrap().is_empty());
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!("scan-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// Subscribe a monitor to the synthetic chain and record one change, so there is state to save.
+fn changed_monitor(chain: &Monitored) -> (tokenscope_scan::Monitor, String) {
+    let mut monitor = tokenscope_scan::Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], chain).unwrap();
+    chain.advance(|c| c.authority = 8);
+    monitor.poll(&id, chain).unwrap().unwrap();
+    (monitor, id)
+}
+
+#[test]
+fn monitor_state_survives_crashes_and_refuses_corrupt_files() {
+    use tokenscope_scan::{Monitor, MonitorError};
+
+    let directory = scratch("corrupt");
+    let path = directory.join("state.json");
+    let chain = Monitored::new();
+    let (monitor, _) = changed_monitor(&chain);
+    monitor.save(&path).unwrap();
+    let good = std::fs::read(&path).unwrap();
+
+    // A crash mid-write leaves garbage in the temporary file, never in the state.
+    std::fs::write(directory.join("state.json.tmp"), b"{\"version\":1,\"subs").unwrap();
+    assert_eq!(Monitor::load(&path).unwrap(), monitor);
+    monitor.save(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), good);
+
+    // Truncated, empty and padded files are errors, not an empty monitor.
+    for bad in [&good[..good.len() / 2], &good[..1], b"", b"null", b"[]"] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(matches!(
+            Monitor::load(&path),
+            Err(MonitorError::Malformed(_))
+        ));
+    }
+    let mut unknown: Value = serde_json::from_slice(&good).unwrap();
+    unknown["surprise"] = json!(true);
+    std::fs::write(&path, unknown.to_string()).unwrap();
+    assert!(matches!(
+        Monitor::load(&path),
+        Err(MonitorError::Malformed(_))
+    ));
+    // A directory in place of the file is an I/O error.
+    assert!(matches!(
+        Monitor::load(&directory),
+        Err(MonitorError::Io(_))
+    ));
+    // A missing file is the only case that starts empty.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(Monitor::load(&path).unwrap(), Monitor::default());
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn monitor_state_that_contradicts_itself_is_refused() {
+    use tokenscope_scan::{Monitor, MonitorError};
+
+    let directory = scratch("inconsistent");
+    let path = directory.join("state.json");
+    let chain = Monitored::new();
+    let (monitor, _) = changed_monitor(&chain);
+    monitor.save(&path).unwrap();
+    let good: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut state = good.clone();
+        edit(&mut state);
+        std::fs::write(&path, state.to_string()).unwrap();
+        Monitor::load(&path)
+    };
+    assert!(Monitor::load(&path).is_ok());
+    let inconsistent =
+        |r: Result<Monitor, MonitorError>| matches!(r, Err(MonitorError::Inconsistent(_)));
+    assert!(inconsistent(load(&|s| s["next_subscription"] = json!(1))));
+    assert!(inconsistent(load(
+        &|s| s["subscriptions"][0]["id"] = json!("sub-0")
+    )));
+    assert!(inconsistent(load(
+        &|s| s["subscriptions"][0]["id"] = json!("x")
+    )));
+    assert!(inconsistent(load(&|s| {
+        let again = s["subscriptions"][0].clone();
+        s["subscriptions"].as_array_mut().unwrap().push(again);
+    })));
+    assert!(inconsistent(load(
+        &|s| s["subscriptions"][0]["configuration_accounts"] = json!(["nope"])
+    )));
+    assert!(inconsistent(load(
+        &|s| s["events"][0]["sequence"] = json!(0)
+    )));
+    assert!(inconsistent(load(&|s| {
+        let again = s["events"][0].clone();
+        s["events"].as_array_mut().unwrap().push(again);
+    })));
+    assert!(inconsistent(load(&|s| s["next_event"] = json!(1))));
+    assert!(inconsistent(load(&|s| s["delivered"] = json!({"a": 99}))));
+    // An older file without the newer fields loads, and its sequence continues.
+    let legacy = load(&|s| {
+        let object = s.as_object_mut().unwrap();
+        object.remove("next_event");
+        object.remove("delivered");
+    })
+    .unwrap();
+    assert_eq!(legacy, monitor);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_restarted_monitor_keeps_its_baseline_gaps_and_sequence() {
+    use tokenscope_scan::{Monitor, MonitorEventKind, ReportFreshness};
+
+    let directory = scratch("restart");
+    let path = directory.join("state.json");
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.offline = true);
+    assert_eq!(
+        monitor.poll(&id, &chain).unwrap().unwrap().kind,
+        MonitorEventKind::Unverifiable
+    );
+    monitor.save(&path).unwrap();
+    drop(monitor);
+
+    let mut restarted = Monitor::load(&path).unwrap();
+    // The outage is not announced twice, and recovery does not clear it.
+    assert!(restarted.poll(&id, &chain).unwrap().is_none());
+    chain.advance(|c| c.offline = false);
+    assert!(restarted.poll(&id, &chain).unwrap().is_none());
+    assert_eq!(restarted.events_after(0).len(), 1);
+    assert_eq!(
+        restarted.subscriptions()[0].report_freshness,
+        ReportFreshness::Unknown
+    );
+    // A node that is behind what was saved is ignored after the restart too.
+    let high = restarted.subscriptions()[0].known.observed_slot;
+    {
+        let mut lagging = chain.0.borrow_mut();
+        lagging.slot = high - 1;
+        lagging.authority = 1;
+    }
+    assert!(restarted.poll(&id, &chain).unwrap().is_none());
+    // A real change after the restart continues the sequence and makes the report stale.
+    chain.advance(|c| {
+        c.slot = high + 1;
+        c.authority = 9;
+    });
+    let event = restarted.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.sequence, 2);
+    assert_eq!(event.report_freshness, ReportFreshness::Stale);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Counts every read, to show that a refusal happens before any request.
+struct Counting<'a>(&'a Monitored, std::cell::Cell<usize>);
+
+impl AccountSource for Counting<'_> {
+    fn get_account(&self, cluster: Cluster, address: &str) -> Result<Option<RpcAccount>, RpcError> {
+        self.0.get_account(cluster, address)
+    }
+
+    fn get_finalized_accounts(
+        &self,
+        cluster: Cluster,
+        addresses: &[String],
+    ) -> Result<tokenscope_scan::rpc::FinalizedAccounts, RpcError> {
+        self.1.set(self.1.get() + 1);
+        self.0.get_finalized_accounts(cluster, addresses)
+    }
+}
+
+/// Synthetic delivery target: records what it was handed and can refuse after a quota.
+#[derive(Default)]
+struct Mailbox {
+    received: Vec<(String, u64)>,
+    refuse_after: Option<usize>,
+}
+
+impl tokenscope_scan::EventSink for Mailbox {
+    fn deliver(
+        &mut self,
+        event: &tokenscope_scan::MonitorEvent,
+    ) -> Result<(), tokenscope_scan::SinkRefused> {
+        if self
+            .refuse_after
+            .is_some_and(|quota| self.received.len() >= quota)
+        {
+            return Err(tokenscope_scan::SinkRefused);
+        }
+        let key = (event.subscription.clone(), event.sequence);
+        // Idempotent on the event identity, as a real consumer must be.
+        if !self.received.contains(&key) {
+            self.received.push(key);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_full_history_refuses_to_record_until_delivered_events_are_pruned() {
+    use tokenscope_scan::{MAX_EVENTS, MonitorError};
+
+    let chain = Monitored::new();
+    let mut monitor = tokenscope_scan::Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    for n in 0..MAX_EVENTS {
+        chain.advance(|c| c.authority = (n % 200) as u8 + 20);
+        assert!(monitor.poll(&id, &chain).unwrap().is_some());
+    }
+    assert_eq!(monitor.events_after(0).len(), MAX_EVENTS);
+    // The refusal comes before any read, so no observation is lost to it.
+    chain.advance(|c| c.authority = 250);
+    let counted = Counting(&chain, std::cell::Cell::new(0));
+    assert!(matches!(
+        monitor.poll(&id, &counted),
+        Err(MonitorError::HistoryFull)
+    ));
+    assert!(matches!(
+        monitor.accept_report(&id, &chain.report(), &counted),
+        Err(MonitorError::HistoryFull)
+    ));
+    assert_eq!(counted.1.get(), 0);
+
+    // Nothing may be pruned before it has been delivered.
+    assert_eq!(monitor.prune_delivered(), 0);
+    let mut mailbox = Mailbox::default();
+    assert_eq!(monitor.deliver("web", &mut mailbox).unwrap(), MAX_EVENTS);
+    assert_eq!(monitor.prune_delivered(), MAX_EVENTS);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.sequence, MAX_EVENTS as u64 + 1);
+    assert_eq!(monitor.events_after(0).len(), 1);
+}
+
+#[test]
+fn subscriptions_are_limited() {
+    use tokenscope_scan::{MAX_SUBSCRIPTIONS, MonitorError};
+
+    let chain = Monitored::new();
+    let report = chain.report();
+    let mut monitor = tokenscope_scan::Monitor::default();
+    for n in 0..MAX_SUBSCRIPTIONS {
+        // Distinct configuration accounts make distinct subscriptions of one target.
+        let account = bs58::encode([
+            (n % 250) as u8 + 1,
+            (n / 250) as u8,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+            3,
+        ])
+        .into_string();
+        monitor.subscribe(&report, &[account], &chain).unwrap();
+    }
+    assert!(matches!(
+        monitor.subscribe(&report, &[], &chain),
+        Err(MonitorError::TooManySubscriptions)
+    ));
+}
+
+#[test]
+fn notifications_are_delivered_once_per_consumer_and_in_order() {
+    use tokenscope_scan::{Monitor, MonitorError};
+
+    let directory = scratch("delivery");
+    let path = directory.join("state.json");
+    let chain = Monitored::new();
+    let (mut monitor, id) = changed_monitor(&chain);
+    for authority in [9, 10, 11] {
+        chain.advance(|c| c.authority = authority);
+        monitor.poll(&id, &chain).unwrap().unwrap();
+    }
+    assert_eq!(monitor.events_after(0).len(), 4);
+
+    // A refusal stops delivery and the cursor stays before the refused event.
+    let mut flaky = Mailbox {
+        refuse_after: Some(2),
+        ..Mailbox::default()
+    };
+    assert!(matches!(
+        monitor.deliver("web", &mut flaky),
+        Err(MonitorError::DeliveryRefused)
+    ));
+    assert_eq!(
+        flaky.received.iter().map(|r| r.1).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let mut web = Mailbox::default();
+    assert_eq!(monitor.deliver("web", &mut web).unwrap(), 2);
+    assert_eq!(web.received.iter().map(|r| r.1).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(monitor.deliver("web", &mut web).unwrap(), 0);
+    // Another consumer has its own cursor, and pruning waits for the slowest one.
+    let mut audit = Mailbox::default();
+    assert_eq!(monitor.deliver("audit", &mut audit).unwrap(), 4);
+    let mut late = Mailbox::default();
+    monitor
+        .deliver(
+            "late",
+            &mut Mailbox {
+                refuse_after: Some(0),
+                ..Mailbox::default()
+            },
+        )
+        .unwrap_err();
+    assert_eq!(monitor.prune_delivered(), 0);
+    assert_eq!(monitor.deliver("late", &mut late).unwrap(), 4);
+    assert_eq!(monitor.prune_delivered(), 4);
+    assert!(monitor.events_after(0).is_empty());
+
+    // A crash before `save` repeats delivery; the sink's idempotency key absorbs it.
+    monitor.save(&path).unwrap();
+    let mut replayed = Monitor::load(&path).unwrap();
+    chain.advance(|c| c.authority = 12);
+    let event = replayed.poll(&id, &chain).unwrap().unwrap().sequence;
+    assert_eq!(event, 5);
+    let before_delivery = replayed.clone();
+    assert_eq!(replayed.deliver("web", &mut web).unwrap(), 1);
+    let mut after_crash = before_delivery;
+    assert_eq!(after_crash.deliver("web", &mut web).unwrap(), 1);
+    assert_eq!(web.received.iter().filter(|r| r.1 == 5).count(), 1);
+    for bad in ["", "has space", "slash/name", &"x".repeat(65)] {
+        assert!(matches!(
+            replayed.deliver(bad, &mut web),
+            Err(MonitorError::InvalidConsumer)
+        ));
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn http_retries_are_bounded_and_only_for_retryable_statuses() {
+    let attempts = |script: Vec<(u16, String)>| {
+        let server = ScriptedHttp::serve(script);
+        let result = server
+            .rpc()
+            .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()]);
+        let sent = server.requests.lock().unwrap().len();
+        (result.is_ok(), sent)
+    };
+    // Three attempts at most, then the last failure is returned.
+    assert_eq!(attempts(vec![(429, String::new()); 3]), (false, 3));
+    assert_eq!(attempts(vec![(500, String::new()); 3]), (false, 3));
+    // Recovery on the last allowed attempt succeeds.
+    assert_eq!(
+        attempts(vec![
+            (503, String::new()),
+            (429, String::new()),
+            (200, ok_body(3))
+        ]),
+        (true, 3)
+    );
+    // Client errors and RPC errors are not retried.
+    assert_eq!(attempts(vec![(403, String::new())]), (false, 1));
+    assert_eq!(attempts(vec![(404, String::new())]), (false, 1));
+    assert_eq!(
+        attempts(vec![(200, json!({"error":{"code":-32602}}).to_string())]),
+        (false, 1)
+    );
 }

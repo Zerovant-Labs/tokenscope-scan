@@ -642,24 +642,103 @@ pub fn verify_signed_release_evidence(
     })
 }
 
+/// Version of the serialized [`PublisherTrust`] state.
+pub const TRUST_VERSION: u32 = 1;
+
+/// Why a trust record was refused. A refused record changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TrustRecordError {
+    /// A key is not a base58 Ed25519 public key of 32 bytes.
+    #[error("publisher key must be a base58 Ed25519 public key of 32 bytes")]
+    InvalidKey,
+    /// A period ends at or before it starts.
+    #[error("key period is empty")]
+    EmptyPeriod,
+    /// Two periods of one key overlap, so the key's authority would be ambiguous.
+    #[error("periods of one key overlap")]
+    OverlappingPeriods,
+    /// A release digest is not 64 lowercase hexadecimal characters.
+    #[error("release digest must be 64 lowercase hexadecimal characters")]
+    InvalidDigest,
+    /// A successor identifier is empty, too long or contains control characters.
+    #[error("successor release identifier is invalid")]
+    InvalidSuccessor,
+    /// One release is recorded as superseded by two different successors.
+    #[error("release has conflicting successors")]
+    ConflictingSupersession,
+    /// The same record appears twice in saved trust state.
+    #[error("duplicate trust record")]
+    Duplicate,
+}
+
+impl From<PublisherKeyError> for TrustRecordError {
+    fn from(_: PublisherKeyError) -> Self {
+        Self::InvalidKey
+    }
+}
+
+/// Why saved trust state was not loaded.
+#[derive(Debug, thiserror::Error)]
+pub enum TrustStateError {
+    /// The bytes are not trust state JSON of the supported shape.
+    #[error("trust state is malformed: {0}")]
+    Malformed(#[from] serde_json::Error),
+    /// The state has another version.
+    #[error("unsupported trust state version")]
+    UnsupportedVersion,
+    /// A record in the state was refused.
+    #[error(transparent)]
+    Record(#[from] TrustRecordError),
+}
+
 /// One publisher key and the period in which it may issue releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PublisherKey {
     key: TrustedPublisher,
     not_before: u64,
     not_after: Option<u64>,
-    revoked: bool,
 }
 
 /// Publisher keys, revocations and supersessions the caller trusts, with no clock or network.
 ///
-/// Rotation is a new key whose `not_before` follows the old key's `not_after`. Build this from
-/// an authenticated owner channel and rebuild it whenever that channel publishes a change.
+/// Rotation is a new key whose `not_before` follows (or overlaps) the old key's `not_after`.
+/// Different keys may overlap; one key may not. Build this from an authenticated owner channel
+/// and rebuild it whenever that channel publishes a change. Missing or empty trust fails closed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PublisherTrust {
     keys: Vec<PublisherKey>,
+    revoked_keys: Vec<TrustedPublisher>,
     revoked_releases: Vec<String>,
     superseded: Vec<(String, String)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustState {
+    version: u32,
+    keys: Vec<TrustKeyRecord>,
+    revoked_keys: Vec<String>,
+    revoked_releases: Vec<String>,
+    superseded: Vec<SupersessionRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustKeyRecord {
+    key: String,
+    not_before: u64,
+    not_after: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupersessionRecord {
+    release_sha256: String,
+    successor: String,
+}
+
+fn is_digest(value: &str) -> bool {
+    is_hex(value, 64)
 }
 
 impl PublisherTrust {
@@ -669,52 +748,178 @@ impl PublisherTrust {
         key: &str,
         not_before: u64,
         not_after: Option<u64>,
-    ) -> Result<(), PublisherKeyError> {
+    ) -> Result<(), TrustRecordError> {
+        let key = TrustedPublisher::from_base58(key)?;
+        if not_after.is_some_and(|end| end <= not_before) {
+            return Err(TrustRecordError::EmptyPeriod);
+        }
+        let end = not_after.unwrap_or(u64::MAX);
+        if self.keys.iter().any(|entry| {
+            entry.key == key
+                && not_before < entry.not_after.unwrap_or(u64::MAX)
+                && entry.not_before < end
+        }) {
+            return Err(TrustRecordError::OverlappingPeriods);
+        }
         self.keys.push(PublisherKey {
-            key: TrustedPublisher::from_base58(key)?,
+            key,
             not_before,
             not_after,
-            revoked: false,
         });
         Ok(())
     }
 
     /// Distrust every release the key signed, whatever its dates. A signer controls the dates
-    /// it writes, so a revoked key cannot be cleared by an earlier `issued_at`. An unknown key
-    /// is remembered as revoked.
-    pub fn revoke_key(&mut self, key: &str) -> Result<(), PublisherKeyError> {
+    /// it writes, so a revoked key cannot be cleared by an earlier `issued_at`. Revocation wins
+    /// over any period, also for a key added later or never listed, and repeating it changes
+    /// nothing.
+    pub fn revoke_key(&mut self, key: &str) -> Result<(), TrustRecordError> {
         let key = TrustedPublisher::from_base58(key)?;
-        let mut known = false;
-        for entry in self.keys.iter_mut().filter(|entry| entry.key == key) {
-            entry.revoked = true;
-            known = true;
-        }
-        if !known {
-            self.keys.push(PublisherKey {
-                key,
-                not_before: 0,
-                not_after: None,
-                revoked: true,
-            });
+        if !self.revoked_keys.contains(&key) {
+            self.revoked_keys.push(key);
         }
         Ok(())
     }
 
     /// Distrust one attestation, named by the SHA-256 of its exact bytes.
-    pub fn revoke_release(&mut self, attestation_sha256: &str) {
-        self.revoked_releases.push(attestation_sha256.into());
+    pub fn revoke_release(&mut self, attestation_sha256: &str) -> Result<(), TrustRecordError> {
+        if !is_digest(attestation_sha256) {
+            return Err(TrustRecordError::InvalidDigest);
+        }
+        if !self
+            .revoked_releases
+            .iter()
+            .any(|d| d == attestation_sha256)
+        {
+            self.revoked_releases.push(attestation_sha256.into());
+        }
+        Ok(())
     }
 
-    /// Record that a later release replaces the attestation named by its SHA-256.
-    pub fn supersede_release(&mut self, attestation_sha256: &str, successor_release: &str) {
-        self.superseded
-            .push((attestation_sha256.into(), successor_release.into()));
+    /// Record that a later release replaces the attestation named by its SHA-256. Recording the
+    /// same pair again changes nothing; a different successor for the same digest is refused.
+    pub fn supersede_release(
+        &mut self,
+        attestation_sha256: &str,
+        successor_release: &str,
+    ) -> Result<(), TrustRecordError> {
+        if !is_digest(attestation_sha256) {
+            return Err(TrustRecordError::InvalidDigest);
+        }
+        if successor_release.trim().is_empty()
+            || successor_release.len() > 128
+            || successor_release.chars().any(char::is_control)
+        {
+            return Err(TrustRecordError::InvalidSuccessor);
+        }
+        match self
+            .superseded
+            .iter()
+            .find(|(old, _)| old == attestation_sha256)
+        {
+            Some((_, existing)) if existing == successor_release => Ok(()),
+            Some(_) => Err(TrustRecordError::ConflictingSupersession),
+            None => {
+                self.superseded
+                    .push((attestation_sha256.into(), successor_release.into()));
+                Ok(())
+            }
+        }
+    }
+
+    /// True when no key, revocation or supersession is recorded.
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+            && self.revoked_keys.is_empty()
+            && self.revoked_releases.is_empty()
+            && self.superseded.is_empty()
+    }
+
+    /// Serialize with a stable order, so equal trust gives equal bytes.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut keys: Vec<TrustKeyRecord> = self
+            .keys
+            .iter()
+            .map(|entry| TrustKeyRecord {
+                key: entry.key.address(),
+                not_before: entry.not_before,
+                not_after: entry.not_after,
+            })
+            .collect();
+        keys.sort_by(|a, b| (&a.key, a.not_before).cmp(&(&b.key, b.not_before)));
+        let mut revoked_keys: Vec<String> = self
+            .revoked_keys
+            .iter()
+            .map(TrustedPublisher::address)
+            .collect();
+        revoked_keys.sort();
+        let mut revoked_releases = self.revoked_releases.clone();
+        revoked_releases.sort();
+        let mut superseded: Vec<SupersessionRecord> = self
+            .superseded
+            .iter()
+            .map(|(old, successor)| SupersessionRecord {
+                release_sha256: old.clone(),
+                successor: successor.clone(),
+            })
+            .collect();
+        superseded.sort_by(|a, b| a.release_sha256.cmp(&b.release_sha256));
+        let state = TrustState {
+            version: TRUST_VERSION,
+            keys,
+            revoked_keys,
+            revoked_releases,
+            superseded,
+        };
+        serde_json::to_vec_pretty(&state).expect("trust state is plain data")
+    }
+
+    /// Load saved trust. Anything malformed, duplicated, conflicting or of another version is
+    /// refused whole, leaving the caller without trust.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, TrustStateError> {
+        let state: TrustState = serde_json::from_slice(bytes)?;
+        if state.version != TRUST_VERSION {
+            return Err(TrustStateError::UnsupportedVersion);
+        }
+        let mut trust = Self::default();
+        for record in &state.keys {
+            trust.add_key(&record.key, record.not_before, record.not_after)?;
+        }
+        for key in &state.revoked_keys {
+            if trust
+                .revoked_keys
+                .contains(&TrustedPublisher::from_base58(key).map_err(TrustRecordError::from)?)
+            {
+                return Err(TrustRecordError::Duplicate.into());
+            }
+            trust.revoke_key(key)?;
+        }
+        for digest in &state.revoked_releases {
+            if trust.revoked_releases.contains(digest) {
+                return Err(TrustRecordError::Duplicate.into());
+            }
+            trust.revoke_release(digest)?;
+        }
+        for record in &state.superseded {
+            if trust
+                .superseded
+                .iter()
+                .any(|(old, _)| *old == record.release_sha256)
+            {
+                return Err(TrustRecordError::Duplicate.into());
+            }
+            trust.supersede_release(&record.release_sha256, &record.successor)?;
+        }
+        Ok(trust)
     }
 }
 
 /// Why a release was not accepted at a given time.
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseLifecycleError {
+    /// The trust holds no records, so nothing can be trusted.
+    #[error("no trust evidence was supplied")]
+    NoTrustEvidence,
     /// No trusted key produced a valid signature over these bytes.
     #[error("release signature does not verify under any trusted publisher key")]
     Signature,
@@ -733,6 +938,9 @@ pub enum ReleaseLifecycleError {
     /// A later release replaces this one.
     #[error("the release has been superseded by {0}")]
     Superseded(String),
+    /// The trust says the release is superseded by itself.
+    #[error("trust records the release as superseded by itself")]
+    InconsistentTrust,
     /// The release is not yet valid at the supplied time.
     #[error("the release is not valid until {0}")]
     NotYetValid(u64),
@@ -776,23 +984,28 @@ pub fn verify_release_lifecycle(
         lockfile: lockfile_bytes,
         build_config: build_config_bytes,
     } = *inputs;
+    if trust.is_empty() {
+        return Err(ReleaseLifecycleError::NoTrustEvidence);
+    }
     let mut message = RELEASE_SIGNATURE_DOMAIN.to_vec();
     message.extend_from_slice(attestation_bytes);
+    let verifies = |key: &TrustedPublisher| {
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key.key)
+            .verify(&message, signature)
+            .is_ok()
+    };
+    // Revocation outranks every period, listing and date.
+    if trust.revoked_keys.iter().any(verifies) {
+        return Err(ReleaseLifecycleError::KeyRevoked);
+    }
     let signers: Vec<&PublisherKey> = trust
         .keys
         .iter()
-        .filter(|entry| {
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, entry.key.key)
-                .verify(&message, signature)
-                .is_ok()
-        })
+        .filter(|entry| verifies(&entry.key))
         .collect();
     let Some(signer) = signers.first() else {
         return Err(ReleaseLifecycleError::Signature);
     };
-    if signers.iter().any(|entry| entry.revoked) {
-        return Err(ReleaseLifecycleError::KeyRevoked);
-    }
     let digest = hex(&Sha256::digest(attestation_bytes));
     let release = check_release(
         report,
@@ -817,6 +1030,9 @@ pub fn verify_release_lifecycle(
         return Err(ReleaseLifecycleError::ReleaseRevoked);
     }
     if let Some((_, successor)) = trust.superseded.iter().find(|(old, _)| *old == digest) {
+        if *successor == release.attestation.release {
+            return Err(ReleaseLifecycleError::InconsistentTrust);
+        }
         return Err(ReleaseLifecycleError::Superseded(successor.clone()));
     }
     if now < issued_at {
@@ -1686,8 +1902,14 @@ pub struct MonitorEvent {
 pub struct Monitor {
     version: u32,
     next_subscription: u64,
+    /// Sequence of the next event. Kept apart from the history so pruning never reuses one.
+    #[serde(default)]
+    next_event: u64,
     subscriptions: Vec<Subscription>,
     events: Vec<MonitorEvent>,
+    /// Highest sequence each consumer has been handed, by consumer name.
+    #[serde(default)]
+    delivered: std::collections::BTreeMap<String, u64>,
 }
 
 /// Why a monitor operation failed.
@@ -1717,15 +1939,54 @@ pub enum MonitorError {
     /// The state file is not a monitor state.
     #[error("monitor state is malformed: {0}")]
     Malformed(#[from] serde_json::Error),
+    /// The state file parses but contradicts itself, or exceeds a limit.
+    #[error("monitor state is inconsistent: {0}")]
+    Inconsistent(&'static str),
+    /// The history is full. Deliver and prune it, or discard it, before watching more.
+    #[error("the event history is full")]
+    HistoryFull,
+    /// The subscription limit has been reached.
+    #[error("too many subscriptions")]
+    TooManySubscriptions,
+    /// A consumer name is empty, too long or has unsupported characters.
+    #[error("invalid consumer name")]
+    InvalidConsumer,
+    /// The sink refused an event; delivery stopped and the cursor stays before it.
+    #[error("the notification sink refused an event")]
+    DeliveryRefused,
 }
+
+/// Most subscriptions one state may hold.
+pub const MAX_SUBSCRIPTIONS: usize = 256;
+
+/// Most events one state may hold. Reaching it stops new recording until the history is pruned.
+pub const MAX_EVENTS: usize = 10_000;
+
+/// Largest state file `load` will read, in bytes.
+pub const MAX_STATE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Receiver of notification payloads. Scan ships none; callers and tests supply one.
+///
+/// Delivery is at least once: a crash between a successful `deliver` and the next `save`
+/// repeats the event, so a sink must treat `(subscription, sequence)` as its idempotency key.
+pub trait EventSink {
+    /// Take one event. `Err` stops delivery before the event is counted as delivered.
+    fn deliver(&mut self, event: &MonitorEvent) -> Result<(), SinkRefused>;
+}
+
+/// A sink declined an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SinkRefused;
 
 impl Default for Monitor {
     fn default() -> Self {
         Self {
             version: MONITOR_VERSION,
             next_subscription: 1,
+            next_event: 1,
             subscriptions: Vec::new(),
             events: Vec::new(),
+            delivered: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1733,16 +1994,83 @@ impl Default for Monitor {
 impl Monitor {
     /// Read the state at `path`; a missing file is an empty monitor.
     pub fn load(path: &Path) -> Result<Self, MonitorError> {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e.into()),
         };
-        let state: Self = serde_json::from_slice(&bytes)?;
+        let mut bytes = Vec::new();
+        // Read one byte past the limit so an oversized file is refused, not truncated.
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, MAX_STATE_BYTES + 1),
+            &mut bytes,
+        )?;
+        if bytes.len() as u64 > MAX_STATE_BYTES {
+            return Err(MonitorError::Inconsistent(
+                "state file exceeds the size limit",
+            ));
+        }
+        let mut state: Self = serde_json::from_slice(&bytes)?;
         if state.version != MONITOR_VERSION {
             return Err(MonitorError::UnsupportedVersion);
         }
+        state.validate()?;
         Ok(state)
+    }
+
+    /// Check what the type cannot: limits, identifier and sequence order, cursors.
+    fn validate(&mut self) -> Result<(), MonitorError> {
+        let bad = MonitorError::Inconsistent;
+        if self.subscriptions.len() > MAX_SUBSCRIPTIONS {
+            return Err(bad("too many subscriptions"));
+        }
+        if self.events.len() > MAX_EVENTS {
+            return Err(bad("too many events"));
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for subscription in &self.subscriptions {
+            let number = subscription
+                .id
+                .strip_prefix("sub-")
+                .and_then(|n| n.parse::<u64>().ok())
+                .ok_or(bad("subscription identifier"))?;
+            if number == 0 || number >= self.next_subscription || !ids.insert(&subscription.id) {
+                return Err(bad("subscription identifier"));
+            }
+            let accounts = &subscription.configuration_accounts;
+            if accounts.len() > MAX_CONFIGURATION_ACCOUNTS
+                || accounts.windows(2).any(|w| w[0] >= w[1])
+                || accounts
+                    .iter()
+                    .any(|a| id::parse_input(a).map_or(true, |p| p.address != *a))
+            {
+                return Err(bad("configuration accounts"));
+            }
+        }
+        if self
+            .events
+            .windows(2)
+            .any(|w| w[0].sequence >= w[1].sequence)
+            || self.events.first().is_some_and(|e| e.sequence == 0)
+        {
+            return Err(bad("event sequence order"));
+        }
+        let last = self.events.last().map_or(0, |e| e.sequence);
+        // Files written before `next_event` existed carry 0.
+        if self.next_event == 0 {
+            self.next_event = last + 1;
+        }
+        if self.next_event <= last {
+            return Err(bad("next event sequence"));
+        }
+        if self
+            .delivered
+            .values()
+            .any(|cursor| *cursor >= self.next_event)
+        {
+            return Err(bad("delivery cursor"));
+        }
+        Ok(())
     }
 
     /// Replace the state at `path` through a temporary file in the same directory.
@@ -1753,6 +2081,10 @@ impl Monitor {
         file.write_all(&serde_json::to_vec_pretty(self)?)?;
         file.sync_all()?;
         std::fs::rename(&temporary, path)?;
+        // Make the rename itself durable, so a crash leaves the old or the new state.
+        if let Some(directory) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::File::open(directory)?.sync_all()?;
+        }
         Ok(())
     }
 
@@ -1788,6 +2120,10 @@ impl Monitor {
             return Err(MonitorError::InvalidConfiguration);
         }
         let known = report_baseline(report, &accounts)?;
+        if self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+            return Err(MonitorError::TooManySubscriptions);
+        }
+        self.ensure_room()?;
         if self.subscriptions.iter().any(|s| {
             s.known.address == known.address
                 && s.known.cluster == known.cluster
@@ -1822,6 +2158,7 @@ impl Monitor {
         source: &dyn AccountSource,
     ) -> Result<(), MonitorError> {
         let index = self.index(id)?;
+        self.ensure_room()?;
         let subscription = &self.subscriptions[index];
         let known = report_baseline(report, &subscription.configuration_accounts)?;
         if known.address != subscription.known.address
@@ -1848,9 +2185,59 @@ impl Monitor {
         source: &dyn AccountSource,
     ) -> Result<Option<&MonitorEvent>, MonitorError> {
         let index = self.index(id)?;
+        // Refuse before reading, so a full history never discards what a read would show.
+        self.ensure_room()?;
         let subscription = &self.subscriptions[index];
         let observed = observe(subscription, source);
         Ok(self.apply(index, observed))
+    }
+
+    fn ensure_room(&self) -> Result<(), MonitorError> {
+        if self.events.len() >= MAX_EVENTS {
+            return Err(MonitorError::HistoryFull);
+        }
+        Ok(())
+    }
+
+    /// Hand every event after `consumer`'s cursor to `sink`, in order, and advance the cursor
+    /// after each accepted event. Stops at the first refusal. Returns how many were delivered.
+    /// Nothing is sent anywhere unless the caller's sink does so.
+    pub fn deliver(
+        &mut self,
+        consumer: &str,
+        sink: &mut dyn EventSink,
+    ) -> Result<usize, MonitorError> {
+        if consumer.is_empty()
+            || consumer.len() > 64
+            || !consumer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(MonitorError::InvalidConsumer);
+        }
+        let mut cursor = self.delivered.get(consumer).copied().unwrap_or(0);
+        let mut count = 0;
+        for event in &self.events[self.events.partition_point(|e| e.sequence <= cursor)..] {
+            if sink.deliver(event).is_err() {
+                self.delivered.insert(consumer.into(), cursor);
+                return Err(MonitorError::DeliveryRefused);
+            }
+            cursor = event.sequence;
+            count += 1;
+        }
+        self.delivered.insert(consumer.into(), cursor);
+        Ok(count)
+    }
+
+    /// Drop events every known consumer has received. Does nothing without consumers, and
+    /// never lowers the next sequence. Returns how many were dropped.
+    pub fn prune_delivered(&mut self) -> usize {
+        let Some(through) = self.delivered.values().min().copied() else {
+            return 0;
+        };
+        let keep = self.events.partition_point(|e| e.sequence <= through);
+        self.events.drain(..keep);
+        keep
     }
 
     fn index(&self, id: &str) -> Result<usize, MonitorError> {
@@ -1897,7 +2284,7 @@ impl Monitor {
             return None;
         }
         let event = MonitorEvent {
-            sequence: self.events.last().map_or(1, |e| e.sequence + 1),
+            sequence: self.next_event,
             subscription: subscription.id.clone(),
             address: previous.address.clone(),
             cluster: previous.cluster,
@@ -1914,6 +2301,7 @@ impl Monitor {
             current: observed,
             retest: RetestPolicy::RequiresHumanApproval,
         };
+        self.next_event += 1;
         self.events.push(event);
         self.events.last()
     }
