@@ -912,6 +912,10 @@ struct Chain {
     config: &'static [u8],
     closed: bool,
     offline: bool,
+    /// The program account itself no longer exists.
+    program_closed: bool,
+    /// ProgramData is too short to hold its header.
+    truncated: bool,
 }
 
 struct Monitored(std::cell::RefCell<Chain>);
@@ -926,6 +930,8 @@ impl Monitored {
             config: b"limit=1",
             closed: false,
             offline: false,
+            program_closed: false,
+            truncated: false,
         }))
     }
 
@@ -950,7 +956,9 @@ impl Monitored {
             lamports: 1,
             data,
         };
-        if address == ADDRESS {
+        if address == ADDRESS && chain.program_closed {
+            None
+        } else if address == ADDRESS {
             let mut data = 2u32.to_le_bytes().to_vec();
             data.extend([3; 32]);
             Some(account(BPF_LOADER_UPGRADEABLE, data))
@@ -960,6 +968,9 @@ impl Monitored {
             data.push(1);
             data.extend([chain.authority; 32]);
             data.extend(chain.elf);
+            if chain.truncated {
+                data.truncate(20);
+            }
             Some(account(BPF_LOADER_UPGRADEABLE, data))
         } else if address == Self::key(4) {
             Some(account(&Self::key(5), chain.config.to_vec()))
@@ -1391,4 +1402,511 @@ fn signed_release_requires_the_trusted_publisher_key() {
     ));
     assert!(TrustedPublisher::from_base58("not a key").is_err());
     assert!(TrustedPublisher::from_base58("1111").is_err());
+}
+
+const NOW: u64 = 5_000;
+
+struct Release {
+    attestation: Vec<u8>,
+    dependencies: Vec<u8>,
+    profile: ScanReport,
+}
+
+const LIFECYCLE_CONFIG: &[u8] = b"fixture configuration\n";
+
+/// A synthetic release signed by `seed`'s test identity. `window` is `(issued_at, expires_at)`;
+/// `None` makes a version 1 attestation without a window.
+fn lifecycle_release(window: Option<(u64, u64)>, name: &str) -> Release {
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    let mut build = mock_build_claim(&profile);
+    build.build_config_sha256 = digest(LIFECYCLE_CONFIG);
+    let dependencies = serde_json::to_vec(&json!({
+        "schema_version": 1,
+        "cargo_lock_sha256": digest(SYNTHETIC_LOCK),
+        "framework_revision": FRAMEWORK_REVISION
+    }))
+    .unwrap();
+    let mut claim = json!({
+        "schema_version": 1,
+        "release": name,
+        "build": build,
+        "dependency_manifest_sha256": digest(&dependencies)
+    });
+    if let Some((issued, expires)) = window {
+        claim["schema_version"] = json!(2);
+        claim["issued_at"] = json!(issued);
+        claim["expires_at"] = json!(expires);
+    }
+    Release {
+        attestation: serde_json::to_vec(&claim).unwrap(),
+        dependencies,
+        profile,
+    }
+}
+
+fn sign_release(seed: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut message = tokenscope_scan::RELEASE_SIGNATURE_DOMAIN.to_vec();
+    message.extend_from_slice(bytes);
+    test_publisher(seed).0.sign(&message).as_ref().to_vec()
+}
+
+fn lifecycle(
+    trust: &tokenscope_scan::PublisherTrust,
+    now: u64,
+    seed: u8,
+    release: &Release,
+) -> Result<tokenscope_scan::SignedRelease, tokenscope_scan::ReleaseLifecycleError> {
+    lifecycle_with_lock(trust, now, seed, release, SYNTHETIC_LOCK)
+}
+
+fn lifecycle_with_lock(
+    trust: &tokenscope_scan::PublisherTrust,
+    now: u64,
+    seed: u8,
+    release: &Release,
+    lock: &[u8],
+) -> Result<tokenscope_scan::SignedRelease, tokenscope_scan::ReleaseLifecycleError> {
+    tokenscope_scan::verify_release_lifecycle(
+        &release.profile,
+        trust,
+        now,
+        &sign_release(seed, &release.attestation),
+        &tokenscope_scan::ReleaseInputs {
+            attestation: &release.attestation,
+            dependency_manifest: &release.dependencies,
+            lockfile: lock,
+            build_config: LIFECYCLE_CONFIG,
+        },
+    )
+}
+
+fn address(seed: u8) -> String {
+    test_publisher(seed).1.address()
+}
+
+#[test]
+fn publisher_key_rotation_limits_each_key_to_its_period() {
+    use tokenscope_scan::{PublisherTrust, ReleaseLifecycleError as E};
+
+    // Key 1 issues until 3000; key 2 from 3000.
+    let mut trust = PublisherTrust::default();
+    trust.add_key(&address(1), 0, Some(3_000)).unwrap();
+    trust.add_key(&address(2), 3_000, None).unwrap();
+
+    let before = lifecycle_release(Some((2_000, 9_000)), "before-rotation");
+    let after = lifecycle_release(Some((3_500, 9_000)), "after-rotation");
+    let accepted = lifecycle(&trust, NOW, 1, &before).unwrap();
+    assert_eq!(accepted.publisher, address(1));
+    assert_eq!(
+        lifecycle(&trust, NOW, 2, &after).unwrap().publisher,
+        address(2)
+    );
+    // The retired key cannot issue after its period; the new key cannot reach back before it.
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &after),
+        Err(E::KeyNotValidForIssuance)
+    ));
+    assert!(matches!(
+        lifecycle(&trust, NOW, 2, &before),
+        Err(E::KeyNotValidForIssuance)
+    ));
+    // An untrusted key and a signature over other bytes are the same failure.
+    assert!(matches!(
+        lifecycle(&trust, NOW, 3, &before),
+        Err(E::Signature)
+    ));
+    let mismatched = tokenscope_scan::verify_release_lifecycle(
+        &before.profile,
+        &trust,
+        NOW,
+        &sign_release(1, b"different bytes"),
+        &tokenscope_scan::ReleaseInputs {
+            attestation: &before.attestation,
+            dependency_manifest: &before.dependencies,
+            lockfile: SYNTHETIC_LOCK,
+            build_config: LIFECYCLE_CONFIG,
+        },
+    );
+    assert!(matches!(mismatched, Err(E::Signature)));
+}
+
+#[test]
+fn revoked_keys_and_releases_are_rejected_whatever_the_dates_say() {
+    use tokenscope_scan::{PublisherTrust, ReleaseLifecycleError as E};
+
+    let release = lifecycle_release(Some((2_000, 9_000)), "release-a");
+    let digest = format!("{:x}", Sha256::digest(&release.attestation));
+    let mut trust = PublisherTrust::default();
+    trust.add_key(&address(1), 0, None).unwrap();
+    assert!(lifecycle(&trust, NOW, 1, &release).is_ok());
+
+    let mut revoked_release = trust.clone();
+    revoked_release.revoke_release(&digest);
+    assert!(matches!(
+        lifecycle(&revoked_release, NOW, 1, &release),
+        Err(E::ReleaseRevoked)
+    ));
+
+    // Revoking the key rejects even a release that claims an early `issued_at`.
+    trust.revoke_key(&address(1)).unwrap();
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &release),
+        Err(E::KeyRevoked)
+    ));
+    // Revoking a key that was never listed leaves nothing to trust and still rejects it.
+    let mut unknown = PublisherTrust::default();
+    unknown.revoke_key(&address(4)).unwrap();
+    assert!(matches!(
+        lifecycle(&unknown, NOW, 4, &release),
+        Err(E::KeyRevoked)
+    ));
+    assert!(trust.revoke_key("not a key").is_err());
+}
+
+#[test]
+fn expired_superseded_and_unwindowed_releases_are_distinct_failures() {
+    use tokenscope_scan::{PublisherTrust, ReleaseLifecycleError as E};
+
+    let mut trust = PublisherTrust::default();
+    trust.add_key(&address(1), 0, None).unwrap();
+    let release = lifecycle_release(Some((2_000, 6_000)), "release-a");
+    assert!(lifecycle(&trust, 5_999, 1, &release).is_ok());
+    assert!(matches!(
+        lifecycle(&trust, 6_000, 1, &release),
+        Err(E::Expired(6_000))
+    ));
+    assert!(matches!(
+        lifecycle(&trust, 1_999, 1, &release),
+        Err(E::NotYetValid(2_000))
+    ));
+
+    let digest = format!("{:x}", Sha256::digest(&release.attestation));
+    trust.supersede_release(&digest, "release-b");
+    match lifecycle(&trust, NOW, 1, &release) {
+        Err(E::Superseded(by)) => assert_eq!(by, "release-b"),
+        other => panic!("{other:?}"),
+    }
+    // Version 1 attestations stay valid for the earlier API and fail here with their own reason.
+    let legacy = lifecycle_release(None, "legacy");
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &legacy),
+        Err(E::NoValidityWindow)
+    ));
+    assert!(
+        tokenscope_scan::verify_signed_release_evidence(
+            &legacy.profile,
+            &test_publisher(1).1,
+            &sign_release(1, &legacy.attestation),
+            &legacy.attestation,
+            &legacy.dependencies,
+            SYNTHETIC_LOCK,
+            LIFECYCLE_CONFIG,
+        )
+        .is_ok()
+    );
+    // A window that ends when it starts is not a release.
+    let empty = lifecycle_release(Some((6_000, 6_000)), "empty");
+    assert!(matches!(
+        lifecycle(&trust, NOW, 1, &empty),
+        Err(E::Release(_))
+    ));
+}
+
+#[test]
+fn lifecycle_checks_evidence_before_reporting_dates() {
+    use tokenscope_scan::{PublisherTrust, ReleaseEvidenceError, ReleaseLifecycleError as E};
+
+    let mut trust = PublisherTrust::default();
+    trust.add_key(&address(1), 0, None).unwrap();
+    let release = lifecycle_release(Some((2_000, 3_000)), "expired-and-wrong");
+    // Expired and also built against a different lockfile: the evidence mismatch wins.
+    let result = lifecycle_with_lock(&trust, NOW, 1, &release, b"version = 4\n");
+    assert!(matches!(
+        result,
+        Err(E::Release(ReleaseEvidenceError::ArtifactDigest(
+            "Cargo.lock"
+        )))
+    ));
+}
+
+#[test]
+fn monitor_ignores_a_lagging_node_after_a_report_is_accepted() {
+    use tokenscope_scan::{Monitor, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.elf = b"\x7fELF synthetic v2");
+    assert!(monitor.poll(&id, &chain).unwrap().is_some());
+    let accepted = chain.report();
+    let high = monitor.subscriptions()[0].known.observed_slot;
+
+    // The next node is behind the slot already seen and still serves version 1.
+    {
+        let mut lagging = chain.0.borrow_mut();
+        lagging.slot = high - 5;
+        lagging.elf = b"\x7fELF synthetic v1";
+    }
+    monitor.accept_report(&id, &accepted, &chain).unwrap();
+    let events = monitor.events_after(0).len();
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+    assert_eq!(monitor.events_after(0).len(), events);
+    let subscription = &monitor.subscriptions()[0];
+    assert_eq!(subscription.report_freshness, ReportFreshness::Current);
+    assert_eq!(subscription.known.observed_slot, high);
+
+    // A node that has caught up is believed again.
+    chain.advance(|c| {
+        c.slot = high + 1;
+        c.elf = b"\x7fELF synthetic v3";
+    });
+    assert!(monitor.poll(&id, &chain).unwrap().is_some());
+}
+
+#[test]
+fn monitor_reports_closed_and_reopened_programs() {
+    use tokenscope_scan::{MetadataField::*, Monitor, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.program_closed = true);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(
+        event.changed,
+        [Loader, DeploySlot, ElfSha256, UpgradeAuthority]
+    );
+    assert_eq!(event.report_freshness, ReportFreshness::Stale);
+    assert!(event.indeterminate.is_empty());
+    // Staying closed adds nothing; coming back is a change, never a return to current.
+    chain.advance(|_| {});
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+    chain.advance(|c| c.program_closed = false);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(
+        event.changed,
+        [Loader, DeploySlot, ElfSha256, UpgradeAuthority]
+    );
+    assert_eq!(event.report_freshness, ReportFreshness::Stale);
+}
+
+#[test]
+fn monitor_treats_malformed_account_data_as_unknown_not_unchanged() {
+    use tokenscope_scan::{MetadataField::*, Monitor, MonitorEventKind, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.truncated = true);
+    let event = monitor.poll(&id, &chain).unwrap().unwrap();
+    assert_eq!(event.kind, MonitorEventKind::Unverifiable);
+    assert_eq!(event.changed, [] as [tokenscope_scan::MetadataField; 0]);
+    assert_eq!(
+        event.indeterminate,
+        [DeploySlot, ElfSha256, UpgradeAuthority]
+    );
+    assert_eq!(event.report_freshness, ReportFreshness::Unknown);
+    assert!(event.current.is_some());
+    // Repeating the same malformed read adds nothing, and recovery does not clear the gap.
+    chain.advance(|_| {});
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+    chain.advance(|c| c.truncated = false);
+    assert!(monitor.poll(&id, &chain).unwrap().is_none());
+    assert_eq!(
+        monitor.subscriptions()[0].report_freshness,
+        ReportFreshness::Unknown
+    );
+}
+
+/// A source that answers each call from a script, to model inconsistent nodes.
+struct Scripted(std::cell::RefCell<Vec<Result<tokenscope_scan::rpc::FinalizedAccounts, RpcError>>>);
+
+impl AccountSource for Scripted {
+    fn get_account(&self, _: Cluster, _: &str) -> Result<Option<RpcAccount>, RpcError> {
+        Ok(None)
+    }
+
+    fn get_finalized_accounts(
+        &self,
+        _: Cluster,
+        _: &[String],
+    ) -> Result<tokenscope_scan::rpc::FinalizedAccounts, RpcError> {
+        self.0.borrow_mut().remove(0)
+    }
+}
+
+#[test]
+fn monitor_rejects_inconsistent_node_answers() {
+    use tokenscope_scan::{Monitor, MonitorEventKind, ReportFreshness, rpc::FinalizedAccounts};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    let program = chain.account(ADDRESS);
+    let wrong_count = Scripted(std::cell::RefCell::new(vec![
+        Ok(FinalizedAccounts {
+            slot: 2_000,
+            accounts: vec![program.clone()],
+        }),
+        // Too many accounts for the request.
+        Ok(FinalizedAccounts {
+            slot: 2_000,
+            accounts: vec![program.clone(); 4],
+        }),
+    ]));
+    let event = monitor.poll(&id, &wrong_count).unwrap().unwrap();
+    assert_eq!(event.kind, MonitorEventKind::Unverifiable);
+    assert_eq!(event.report_freshness, ReportFreshness::Unknown);
+
+    // ProgramData moves between the locating read and the value read.
+    let mut relinked = program.clone().unwrap();
+    relinked.data[4..].copy_from_slice(&[9; 32]);
+    let moved = Scripted(std::cell::RefCell::new(vec![
+        Ok(FinalizedAccounts {
+            slot: 2_001,
+            accounts: vec![program],
+        }),
+        Ok(FinalizedAccounts {
+            slot: 2_001,
+            accounts: vec![Some(relinked), None],
+        }),
+    ]));
+    assert!(monitor.poll(&id, &moved).unwrap().is_none());
+    // A second distinct failure kind still adds no event: the gap was already reported.
+    let refused = Scripted(std::cell::RefCell::new(vec![Err(timeout(Cluster::Devnet))]));
+    assert!(monitor.poll(&id, &refused).unwrap().is_none());
+    assert_eq!(monitor.events_after(0).len(), 1);
+}
+
+/// Local JSON-RPC stand-in that answers each request from a script and records the bodies.
+/// It listens on loopback only, so no test here reaches a public endpoint.
+struct ScriptedHttp {
+    url: String,
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ScriptedHttp {
+    fn serve(script: Vec<(u16, String)>) -> Self {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/private-token", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for (status, body) in script {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut request = vec![0; length];
+                reader.read_exact(&mut request).unwrap();
+                seen.lock()
+                    .unwrap()
+                    .push(String::from_utf8(request).unwrap());
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn rpc(&self) -> tokenscope_scan::rpc::HttpRpc {
+        tokenscope_scan::rpc::HttpRpc::with_endpoint(Cluster::Devnet, &self.url)
+    }
+}
+
+fn ok_body(slot: u64) -> String {
+    json!({"jsonrpc":"2.0","id":1,"result":{"context":{"slot":slot},"value":[null]}}).to_string()
+}
+
+#[test]
+fn http_collector_retries_rate_limits_and_reads_only() {
+    let server = ScriptedHttp::serve(vec![
+        (429, "slow down".into()),
+        (503, "busy".into()),
+        (200, ok_body(77)),
+    ]);
+    let read = server
+        .rpc()
+        .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()])
+        .unwrap();
+    assert_eq!((read.slot, read.accounts), (77, vec![None]));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    for body in requests.iter() {
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["method"], "getMultipleAccounts");
+        assert_eq!(body["params"][1]["commitment"], "finalized");
+    }
+}
+
+#[test]
+fn http_failures_are_errors_that_never_echo_the_endpoint() {
+    use tokenscope_scan::rpc::HttpRpc;
+
+    let cases: Vec<(&str, Vec<(u16, String)>)> = vec![
+        ("persistent rate limit", vec![(429, String::new()); 3]),
+        ("forbidden", vec![(403, "no".into())]),
+        ("malformed JSON", vec![(200, "{not json".into())]),
+        ("RPC error object", vec![(200, json!({"error":{"code":-32005,"message":"Node is behind"}}).to_string())]),
+        ("missing slot", vec![(200, json!({"result":{"value":[null]}}).to_string())]),
+        ("wrong account count", vec![(200, json!({"result":{"context":{"slot":9},"value":[null,null]}}).to_string())]),
+        ("bad base64", vec![(200, json!({"result":{"context":{"slot":9},"value":[{"owner":"x","data":["***","base64"]}]}}).to_string())]),
+        ("null result", vec![(200, json!({"result":null}).to_string())]),
+    ];
+    for (label, script) in cases {
+        let server = ScriptedHttp::serve(script);
+        let error = server
+            .rpc()
+            .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()])
+            .expect_err(label);
+        assert!(
+            !error.to_string().contains("private-token"),
+            "{label}: {error}"
+        );
+    }
+    // A closed port is an error too, and never a hang.
+    let closed = HttpRpc::with_endpoint(Cluster::Devnet, "http://127.0.0.1:9/private-token");
+    assert!(
+        closed
+            .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()])
+            .is_err()
+    );
+}
+
+#[test]
+fn monitor_over_a_rate_limited_node_reports_one_gap_and_keeps_history() {
+    use tokenscope_scan::{Monitor, MonitorEventKind, ReportFreshness};
+
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    let limited = ScriptedHttp::serve(vec![(429, String::new()); 6]);
+    let rpc = limited.rpc();
+    let event = monitor.poll(&id, &rpc).unwrap().unwrap();
+    assert_eq!(event.kind, MonitorEventKind::Unverifiable);
+    assert_eq!(event.report_freshness, ReportFreshness::Unknown);
+    assert!(monitor.poll(&id, &rpc).unwrap().is_none());
+    let state = serde_json::to_string(&monitor.events_after(0)).unwrap();
+    assert!(
+        !state.contains("private-token") && !state.contains("HTTP 429"),
+        "{state}"
+    );
+    assert_eq!(monitor.events_after(0).len(), 1);
 }

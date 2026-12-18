@@ -137,6 +137,13 @@ impl HttpRpc {
         Self { agent, endpoints }
     }
 
+    /// Endpoints from the environment, with `cluster` sent to `url` instead.
+    pub fn with_endpoint(cluster: Cluster, url: impl Into<String>) -> Self {
+        let mut rpc = Self::from_env();
+        rpc.endpoints.insert(cluster, url.into());
+        rpc
+    }
+
     fn err(cluster: Cluster, detail: impl Into<String>) -> RpcError {
         RpcError {
             cluster: cluster.name().to_string(),
