@@ -1417,8 +1417,16 @@ const LIFECYCLE_CONFIG: &[u8] = b"fixture configuration\n";
 /// A synthetic release signed by `seed`'s test identity. `window` is `(issued_at, expires_at)`;
 /// `None` makes a version 1 attestation without a window.
 fn lifecycle_release(window: Option<(u64, u64)>, name: &str) -> Release {
+    release_for(
+        serde_json::from_str::<ScanReport>(PROFILE).unwrap(),
+        window,
+        name,
+    )
+}
+
+/// A release whose attested binary digest is the one `profile` observed.
+fn release_for(profile: ScanReport, window: Option<(u64, u64)>, name: &str) -> Release {
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
-    let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
     let mut build = mock_build_claim(&profile);
     build.build_config_sha256 = digest(LIFECYCLE_CONFIG);
     let dependencies = serde_json::to_vec(&json!({
@@ -2739,4 +2747,724 @@ fn http_retries_are_bounded_and_only_for_retryable_statuses() {
         attempts(vec![(200, json!({"error":{"code":-32602}}).to_string())]),
         (false, 1)
     );
+}
+
+fn autoscan_with(
+    ran: bool,
+    happy: &[&str],
+    checks: &[(&str, &str)],
+    not_reached: &[(&str, &str)],
+) -> tokenscope_scan::autoscan::AutoscanReport {
+    use tokenscope_scan::autoscan::{AutoscanReport, CheckRecord};
+
+    let mut report = AutoscanReport::skipped("fixture");
+    report.ran = ran;
+    report.happy_path = happy.iter().map(|s| s.to_string()).collect();
+    report.checks = checks
+        .iter()
+        .map(|(instruction, outcome)| CheckRecord {
+            instruction: instruction.to_string(),
+            fee_mint: "mint".into(),
+            outcome: outcome.to_string(),
+        })
+        .collect();
+    report.not_reached = not_reached.iter().map(|(i, _)| i.to_string()).collect();
+    report.not_reached_reasons = not_reached
+        .iter()
+        .map(|(i, r)| (i.to_string(), r.to_string()))
+        .collect();
+    report
+}
+
+#[test]
+fn autoscan_explanations_make_eligibility_and_missing_coverage_explicit() {
+    use tokenscope_scan::autoscan::{ScoreBasis, UnscoredReason, outcome_is_eligible};
+
+    // The skipped, empty and all-excluded cases are three different reasons for no score.
+    let skipped = autoscan_with(false, &[], &[], &[]).explain();
+    assert_eq!(
+        skipped.score,
+        ScoreBasis::Unscored {
+            reason: UnscoredReason::ChecksDidNotRun
+        }
+    );
+    let empty = autoscan_with(true, &["open"], &[], &[]).explain();
+    assert_eq!(
+        empty.score,
+        ScoreBasis::Unscored {
+            reason: UnscoredReason::NoFeeReplay
+        }
+    );
+    assert_eq!(empty.coverage.without_fee_replay, ["open"]);
+    let unscored: ScanReport = serde_json::from_str(UNSCORED).unwrap();
+    let explained = unscored.autoscan.as_ref().unwrap().explain();
+    assert_eq!(
+        explained.score,
+        ScoreBasis::Unscored {
+            reason: UnscoredReason::NoEligibleCheck
+        }
+    );
+    assert_eq!(
+        explained
+            .coverage
+            .excluded
+            .iter()
+            .map(|e| (e.instruction.as_str(), e.outcomes.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("open", vec!["rejected".to_string()]),
+            ("record", vec!["prefix-reverted".to_string()])
+        ]
+    );
+    assert!(
+        explained
+            .checks
+            .iter()
+            .all(|c| !c.eligible && c.meaning.contains("Excluded"))
+    );
+
+    // A mixed report: compared, excluded, unreached and unreplayed instructions are all named.
+    let mut mixed = autoscan_with(
+        true,
+        &["init", "deposit", "withdraw"],
+        &[
+            ("deposit", "ok"),
+            ("init", "not-compared"),
+            ("deposit", "rejected"),
+        ],
+        &[("close", "Custom(6001)")],
+    );
+    mixed.score = Some(100);
+    let e = mixed.explain();
+    assert_eq!(e.coverage.compared, ["deposit"]);
+    assert_eq!(e.coverage.excluded[0].instruction, "init");
+    assert_eq!(e.coverage.excluded[0].outcomes, ["not-compared"]);
+    assert_eq!(
+        e.coverage.not_reached[0].reason.as_deref(),
+        Some("Custom(6001)")
+    );
+    assert_eq!(e.coverage.without_fee_replay, ["withdraw"]);
+    assert!(matches!(
+        e.score,
+        ScoreBasis::Scored {
+            score: 100,
+            eligible_checks: 1,
+            supported_by_checks: true
+        }
+    ));
+    assert!(
+        e.summary
+            .iter()
+            .any(|l| l.contains("Excluded from the score: init (not-compared)"))
+    );
+    assert!(
+        e.summary
+            .iter()
+            .any(|l| l.contains("Not reached with plain mints: close (Custom(6001))"))
+    );
+    assert!(
+        e.summary
+            .iter()
+            .any(|l| l.contains("No fee replay recorded for: withdraw"))
+    );
+
+    // A stored score nothing supports is shown as saved and flagged, never recomputed away.
+    let mut legacy = autoscan_with(true, &[], &[("init", "not-compared")], &[]);
+    legacy.score = Some(100);
+    assert!(matches!(
+        legacy.explain().score,
+        ScoreBasis::Scored {
+            score: 100,
+            supported_by_checks: false,
+            ..
+        }
+    ));
+    assert_eq!(legacy.score, Some(100));
+    // Unrecognized outcomes are never eligible.
+    assert!(!outcome_is_eligible("future-outcome"));
+    assert!(
+        autoscan_with(true, &[], &[("x", "future-outcome")], &[])
+            .explain()
+            .summary[0]
+            .contains("No score")
+    );
+}
+
+#[test]
+fn explanations_change_neither_the_report_nor_its_wire_shape() {
+    let unscored: ScanReport = serde_json::from_str(UNSCORED).unwrap();
+    let before = serde_json::to_value(&unscored).unwrap();
+    let _ = unscored.autoscan.as_ref().unwrap().explain();
+    assert_eq!(serde_json::to_value(&unscored).unwrap(), before);
+    // The saved sample still round-trips to its exact bytes, so no field was added.
+    assert_eq!(before, serde_json::from_str::<Value>(UNSCORED).unwrap());
+    let keys: Vec<&str> = before["autoscan"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "checks",
+            "findings",
+            "happy_path",
+            "not_reached",
+            "not_reached_reasons",
+            "note",
+            "profiles",
+            "ran",
+            "score",
+            "witness_paths"
+        ]
+    );
+}
+
+#[test]
+fn text_output_names_excluded_and_uncovered_instructions() {
+    let unscored: ScanReport = serde_json::from_str(UNSCORED).unwrap();
+    let text = render_text(&unscored);
+    assert!(text.contains("no scored fee comparisons"), "{text}");
+    assert!(
+        text.contains("coverage  No score: every fee replay was excluded"),
+        "{text}"
+    );
+    assert!(
+        text.contains("coverage  Excluded from the score: open (rejected)."),
+        "{text}"
+    );
+    assert!(
+        text.contains("coverage  Excluded from the score: record (prefix-reverted)."),
+        "{text}"
+    );
+
+    // A fully covered, scored report adds no coverage lines.
+    let mut clean = unscored.clone();
+    let mut auto = autoscan_with(true, &["open"], &[("open", "ok")], &[]);
+    auto.score = Some(100);
+    clean.autoscan = Some(auto);
+    let text = render_text(&clean);
+    assert!(text.contains("score     100/100"), "{text}");
+    assert!(!text.contains("coverage"), "{text}");
+}
+
+#[test]
+fn monitor_and_build_outcomes_have_plain_explanations() {
+    use tokenscope_scan::{MonitorEventKind, ReportFreshness, SourceBinaryGap as G};
+
+    let chain = Monitored::new();
+    let mut monitor = tokenscope_scan::Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    chain.advance(|c| c.offline = true);
+    let gap = monitor.poll(&id, &chain).unwrap().unwrap().clone();
+    assert_eq!(gap.kind, MonitorEventKind::Unverifiable);
+    assert!(
+        gap.explain().contains("Nothing could be read"),
+        "{}",
+        gap.explain()
+    );
+    assert!(gap.explain().contains("not the same as unchanged"));
+    chain.advance(|c| {
+        c.offline = false;
+        c.truncated = true;
+    });
+    let partial = monitor.poll(&id, &chain).unwrap();
+    // The outage already made the report `unknown`, so a partial read adds no new event.
+    assert!(partial.is_none());
+    chain.advance(|c| c.authority = 9);
+    chain.advance(|c| c.truncated = false);
+    let changed = monitor.poll(&id, &chain).unwrap().unwrap().clone();
+    assert!(
+        changed.explain().starts_with("Tracked metadata changed: "),
+        "{}",
+        changed.explain()
+    );
+    assert!(changed.explain().contains("needs a person's approval"));
+    assert!(
+        ReportFreshness::Unknown
+            .explain()
+            .contains("not the same as unchanged")
+    );
+
+    let reasons: Vec<&str> = [
+        G::NoObservedBinary,
+        G::NoAttestation,
+        G::InvalidAttestation,
+        G::AttestationSubjectDiffers,
+        G::NoRebuiltBinary,
+        G::EmptyRebuiltBinary,
+    ]
+    .iter()
+    .map(|g| g.explain())
+    .collect();
+    let distinct: std::collections::BTreeSet<_> = reasons.iter().collect();
+    assert_eq!(distinct.len(), reasons.len());
+}
+
+#[test]
+fn saving_over_an_older_or_unreadable_state_keeps_a_copy_first() {
+    use tokenscope_scan::{Monitor, MonitorError};
+
+    let directory = scratch("backups");
+    let path = directory.join("state.json");
+    let backup = |name: &str| directory.join(format!("state.json.{name}"));
+    let chain = Monitored::new();
+    let (monitor, _) = changed_monitor(&chain);
+
+    // A file already in the current layout is replaced without a copy.
+    monitor.save(&path).unwrap();
+    monitor.save(&path).unwrap();
+    assert!(!backup("pre-migration-1").exists() && !backup("unreadable-1").exists());
+
+    // An older layout (no `next_event` or `delivered`) is copied byte for byte first.
+    let mut older: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    older.as_object_mut().unwrap().remove("next_event");
+    older.as_object_mut().unwrap().remove("delivered");
+    let older_bytes = serde_json::to_vec(&older).unwrap();
+    std::fs::write(&path, &older_bytes).unwrap();
+    let loaded = Monitor::load(&path).unwrap();
+    assert_eq!(loaded, monitor);
+    loaded.save(&path).unwrap();
+    assert_eq!(
+        std::fs::read(backup("pre-migration-1")).unwrap(),
+        older_bytes
+    );
+    // A second older file does not overwrite the first copy.
+    std::fs::write(&path, b"{\"version\":1,\"next_subscription\":1}").unwrap();
+    monitor.save(&path).unwrap();
+    assert!(backup("pre-migration-2").exists());
+    assert_eq!(
+        std::fs::read(backup("pre-migration-1")).unwrap(),
+        older_bytes
+    );
+
+    // A file that is not monitor state is kept too, and a newer version is never replaced.
+    std::fs::write(&path, b"{ half a file").unwrap();
+    monitor.save(&path).unwrap();
+    assert_eq!(
+        std::fs::read(backup("unreadable-1")).unwrap(),
+        b"{ half a file"
+    );
+    std::fs::write(&path, b"{\"version\":2}").unwrap();
+    assert!(matches!(
+        monitor.save(&path),
+        Err(MonitorError::UnsupportedVersion)
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"version\":2}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn consumer_cursors_can_be_recovered_but_not_skipped_or_lost() {
+    use tokenscope_scan::{MAX_CONSUMERS, Monitor, MonitorError};
+
+    let chain = Monitored::new();
+    let (mut monitor, id) = changed_monitor(&chain);
+    for authority in [9, 10] {
+        chain.advance(|c| c.authority = authority);
+        monitor.poll(&id, &chain).unwrap().unwrap();
+    }
+    let mut web = Mailbox::default();
+    assert_eq!(monitor.deliver("web", &mut web).unwrap(), 3);
+    assert_eq!(monitor.consumer_cursor("web"), Some(3));
+    assert_eq!(monitor.consumer_cursor("other"), None);
+
+    // Rewinding re-delivers; it may not move forward or reach an unknown consumer.
+    monitor.rewind_consumer("web", 1).unwrap();
+    assert_eq!(monitor.deliver("web", &mut Mailbox::default()).unwrap(), 2);
+    assert!(matches!(
+        monitor.rewind_consumer("web", 9),
+        Err(MonitorError::InvalidCursor)
+    ));
+    assert!(matches!(
+        monitor.rewind_consumer("other", 0),
+        Err(MonitorError::UnknownConsumer)
+    ));
+    // Once delivered events are pruned, a cursor before them cannot be recovered.
+    assert_eq!(monitor.prune_delivered(), 3);
+    assert!(matches!(
+        monitor.rewind_consumer("web", 0),
+        Err(MonitorError::HistoryPruned)
+    ));
+    monitor.rewind_consumer("web", 3).unwrap();
+
+    // The consumer table is bounded, and a bad cursor in a saved file is refused.
+    for n in 0..MAX_CONSUMERS - 1 {
+        monitor
+            .deliver(&format!("c{n}"), &mut Mailbox::default())
+            .unwrap();
+    }
+    assert!(matches!(
+        monitor.deliver("one-too-many", &mut Mailbox::default()),
+        Err(MonitorError::TooManyConsumers)
+    ));
+    let directory = scratch("cursors");
+    let path = directory.join("state.json");
+    monitor.save(&path).unwrap();
+    assert_eq!(Monitor::load(&path).unwrap(), monitor);
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["delivered"]["web"] = json!(0);
+    std::fs::write(&path, state.to_string()).unwrap();
+    assert!(matches!(
+        Monitor::load(&path),
+        Err(MonitorError::Inconsistent(_))
+    ));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn event_keys_are_deterministic_and_survive_a_restore_that_reuses_sequences() {
+    use tokenscope_scan::Monitor;
+
+    let directory = scratch("keys");
+    let path = directory.join("state.json");
+    let chain = Monitored::new();
+    let mut monitor = Monitor::default();
+    let id = monitor.subscribe(&chain.report(), &[], &chain).unwrap();
+    monitor.save(&path).unwrap();
+    let backup = Monitor::load(&path).unwrap();
+
+    chain.advance(|c| c.authority = 8);
+    let first = monitor.poll(&id, &chain).unwrap().unwrap().clone();
+    // The same observation from the same backup gives the same event and the same key.
+    let mut replay = backup.clone();
+    let again = replay.poll(&id, &chain).unwrap().unwrap().clone();
+    assert_eq!(again, first);
+    assert_eq!(again.idempotency_key(), first.idempotency_key());
+    assert_eq!(first.idempotency_key().len(), 64);
+
+    // A restore that records a different change reuses sequence 1 under another key.
+    let other = Monitored::new();
+    other.advance(|c| c.authority = 42);
+    let mut restored = backup;
+    let reused = restored.poll(&id, &other).unwrap().unwrap().clone();
+    assert_eq!(
+        (reused.subscription.as_str(), reused.sequence),
+        (first.subscription.as_str(), first.sequence)
+    );
+    assert_ne!(reused.idempotency_key(), first.idempotency_key());
+
+    // A consumer that de-duplicates on the key sees both events, and one of each on repeats.
+    let mut seen = std::collections::BTreeSet::new();
+    for event in [&first, &again, &reused, &reused] {
+        seen.insert(event.idempotency_key());
+    }
+    assert_eq!(seen.len(), 2);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// A synthetic release signed by test seed 1, with a binary the caller can "rebuild".
+struct Signed {
+    release: Release,
+    signature: Vec<u8>,
+    trust: tokenscope_scan::PublisherTrust,
+    binary: Vec<u8>,
+}
+
+fn signed_release(window: Option<(u64, u64)>) -> Signed {
+    let binary = b"synthetic rebuilt program\0\0\0".to_vec();
+    let mut profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    profile.program.as_mut().unwrap().elf_sha256 =
+        format!("{:x}", Sha256::digest(b"synthetic rebuilt program"));
+    let release = release_for(profile, window, "evidence-1");
+    Signed {
+        signature: sign_release(1, &release.attestation),
+        trust: trust_with(&[(1, 0, None)]),
+        release,
+        binary,
+    }
+}
+
+fn evidence_of(
+    signed: &Signed,
+    authentication: tokenscope_scan::EvidenceAuthentication<'_>,
+    binary: Option<&[u8]>,
+) -> tokenscope_scan::VerificationEvidence {
+    tokenscope_scan::export_verification_evidence(
+        &signed.release.profile,
+        &tokenscope_scan::ReleaseInputs {
+            attestation: &signed.release.attestation,
+            dependency_manifest: &signed.release.dependencies,
+            lockfile: SYNTHETIC_LOCK,
+            build_config: LIFECYCLE_CONFIG,
+        },
+        authentication,
+        binary,
+    )
+}
+
+fn decision(
+    evidence: &tokenscope_scan::VerificationEvidence,
+    check: &str,
+) -> tokenscope_scan::DecisionOutcome {
+    evidence
+        .decisions
+        .iter()
+        .find(|d| d.check == check)
+        .unwrap_or_else(|| panic!("no decision {check}"))
+        .outcome
+}
+
+#[test]
+fn verification_evidence_records_every_decision_and_is_portable() {
+    use tokenscope_scan::{
+        DecisionOutcome::{Fail, Pass, Unverifiable},
+        EvidenceAuthentication as Auth, EvidenceVerdict, SourceBinaryComparison,
+        VerificationEvidence,
+    };
+
+    let signed = signed_release(Some((2_000, 9_000)));
+    let by_signature = Auth::Signature {
+        trust: &signed.trust,
+        now: NOW,
+        signature: &signed.signature,
+    };
+    let evidence = evidence_of(&signed, by_signature, Some(&signed.binary));
+    assert_eq!(evidence.verdict, EvidenceVerdict::Verified);
+    assert!(
+        evidence.decisions.iter().all(|d| d.outcome == Pass),
+        "{:?}",
+        evidence.decisions
+    );
+    assert_eq!(
+        evidence
+            .decisions
+            .iter()
+            .map(|d| d.check.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "attestation_authentication",
+            "release_lifecycle",
+            "attestation_format",
+            "dependency_manifest_digest",
+            "lockfile_digest",
+            "build_configuration_digest",
+            "framework_revision",
+            "build_subject",
+            "source_to_binary",
+        ]
+    );
+    assert!(matches!(
+        evidence.source_to_binary,
+        SourceBinaryComparison::Match { .. }
+    ));
+    assert_eq!(evidence.trust.method, "ed25519_signature");
+    assert_eq!(evidence.trust.publisher, Some(address(1)));
+    assert_eq!(
+        (
+            evidence.trust.issued_at,
+            evidence.trust.expires_at,
+            evidence.trust.checked_at
+        ),
+        (Some(2_000), Some(9_000), Some(NOW))
+    );
+    assert_eq!(
+        evidence.locked_framework.as_ref().unwrap().revision,
+        FRAMEWORK_REVISION
+    );
+    assert_eq!(
+        evidence
+            .declared_dependencies
+            .as_ref()
+            .unwrap()
+            .framework_revision,
+        FRAMEWORK_REVISION
+    );
+    assert_eq!(evidence.artifacts.len(), 5);
+    assert_eq!(
+        evidence.artifacts[0].sha256,
+        format!("{:x}", Sha256::digest(&signed.release.attestation))
+    );
+    assert!(
+        evidence
+            .trust
+            .limitations
+            .iter()
+            .any(|l| l.contains("does not show who holds the key"))
+    );
+    assert!(
+        evidence
+            .trust
+            .limitations
+            .iter()
+            .any(|l| l.contains("must not be presented as verification of a real publisher"))
+    );
+    assert!(
+        evidence
+            .reproduction
+            .iter()
+            .any(|l| l.contains(&"1".repeat(40)))
+    );
+    assert!(
+        evidence
+            .reproduction
+            .iter()
+            .any(|l| l.contains("Scan runs none of these steps"))
+    );
+
+    // Same inputs, same bytes; the export reads back, and nothing is added silently.
+    let again = evidence_of(&signed, by_signature, Some(&signed.binary));
+    assert_eq!(evidence.to_json(), again.to_json());
+    assert_eq!(evidence.sha256(), again.sha256());
+    assert_eq!(
+        VerificationEvidence::from_json(&evidence.to_json()).unwrap(),
+        evidence
+    );
+    let mut edited: Value = serde_json::from_slice(&evidence.to_json()).unwrap();
+    edited["extra"] = json!(1);
+    assert!(VerificationEvidence::from_json(edited.to_string().as_bytes()).is_err());
+    edited.as_object_mut().unwrap().remove("extra");
+    edited["version"] = json!(2);
+    assert!(matches!(
+        VerificationEvidence::from_json(edited.to_string().as_bytes()),
+        Err(tokenscope_scan::EvidenceError::UnsupportedVersion)
+    ));
+    let text = String::from_utf8(evidence.to_json()).unwrap();
+    assert!(!text.contains("/Users") && !text.contains("PRIVATE"));
+
+    // Without a rebuilt binary the comparison is unverifiable, never a pass.
+    let no_rebuild = evidence_of(&signed, by_signature, None);
+    assert_eq!(no_rebuild.verdict, EvidenceVerdict::Unverifiable);
+    assert_eq!(decision(&no_rebuild, "source_to_binary"), Unverifiable);
+    // A different rebuild is a failure.
+    let wrong = evidence_of(&signed, by_signature, Some(b"something else"));
+    assert_eq!(wrong.verdict, EvidenceVerdict::Failed);
+    assert_eq!(decision(&wrong, "source_to_binary"), Fail);
+}
+
+#[test]
+fn verification_evidence_reports_authentication_and_lifecycle_gaps_separately() {
+    use tokenscope_scan::{
+        DecisionOutcome::{Fail, Pass, Unverifiable},
+        EvidenceAuthentication as Auth, EvidenceVerdict,
+    };
+
+    let signed = signed_release(Some((2_000, 6_000)));
+    let digest = format!("{:x}", Sha256::digest(&signed.release.attestation));
+    let sig = |trust: &tokenscope_scan::PublisherTrust, now: u64| {
+        evidence_of(
+            &signed,
+            Auth::Signature {
+                trust,
+                now,
+                signature: &signed.signature,
+            },
+            Some(&signed.binary),
+        )
+    };
+    // Expired: authentic, but the lifecycle fails, so it cannot establish current trust.
+    let expired = sig(&signed.trust, 6_000);
+    assert_eq!(
+        (
+            decision(&expired, "attestation_authentication"),
+            decision(&expired, "release_lifecycle")
+        ),
+        (Pass, Fail)
+    );
+    assert_eq!(expired.verdict, EvidenceVerdict::Failed);
+    // Superseded and revoked releases fail the same way.
+    let mut superseded = signed.trust.clone();
+    superseded.supersede_release(&digest, "next").unwrap();
+    assert_eq!(decision(&sig(&superseded, NOW), "release_lifecycle"), Fail);
+    // A revoked key fails authentication, and the lifecycle is not evaluated.
+    let mut revoked = signed.trust.clone();
+    revoked.revoke_key(&address(1)).unwrap();
+    let revoked = sig(&revoked, NOW);
+    assert_eq!(
+        (
+            decision(&revoked, "attestation_authentication"),
+            decision(&revoked, "release_lifecycle")
+        ),
+        (Fail, Unverifiable)
+    );
+    assert!(revoked.trust.publisher.is_none());
+    // Empty trust fails closed.
+    let empty = sig(&tokenscope_scan::PublisherTrust::default(), NOW);
+    assert_eq!(decision(&empty, "attestation_authentication"), Fail);
+
+    // A pin authenticates bytes only; with a legacy attestation the lifecycle is unverifiable.
+    let legacy = signed_release(None);
+    let legacy_digest = format!("{:x}", Sha256::digest(&legacy.release.attestation));
+    let pinned = evidence_of(&legacy, Auth::Pin(&legacy_digest), Some(&legacy.binary));
+    assert_eq!(decision(&pinned, "attestation_authentication"), Pass);
+    assert_eq!(decision(&pinned, "release_lifecycle"), Unverifiable);
+    assert_eq!(pinned.verdict, EvidenceVerdict::Unverifiable);
+    assert!(pinned.trust.limitations[0].contains("A pin shows only"));
+    let wrong_pin = evidence_of(&legacy, Auth::Pin(&"0".repeat(64)), Some(&legacy.binary));
+    assert_eq!(decision(&wrong_pin, "attestation_authentication"), Fail);
+    let none = evidence_of(&legacy, Auth::None, Some(&legacy.binary));
+    assert_eq!(decision(&none, "attestation_authentication"), Unverifiable);
+    assert!(none.trust.limitations[0].contains("Nothing authenticated"));
+}
+
+#[test]
+fn verification_evidence_names_each_mismatched_input() {
+    use tokenscope_scan::{
+        DecisionOutcome::{Fail, Pass},
+        EvidenceAuthentication as Auth, EvidenceVerdict, ReleaseInputs,
+    };
+
+    let signed = signed_release(Some((2_000, 9_000)));
+    let auth = Auth::Signature {
+        trust: &signed.trust,
+        now: NOW,
+        signature: &signed.signature,
+    };
+    let export = |manifest: &[u8], lock: &[u8], config: &[u8], attestation: &[u8]| {
+        tokenscope_scan::export_verification_evidence(
+            &signed.release.profile,
+            &ReleaseInputs {
+                attestation,
+                dependency_manifest: manifest,
+                lockfile: lock,
+                build_config: config,
+            },
+            auth,
+            Some(&signed.binary),
+        )
+    };
+    let (att, dep) = (
+        &signed.release.attestation[..],
+        &signed.release.dependencies[..],
+    );
+    let swapped_lock = export(dep, b"version = 4\n", LIFECYCLE_CONFIG, att);
+    assert_eq!(decision(&swapped_lock, "lockfile_digest"), Fail);
+    assert_eq!(decision(&swapped_lock, "framework_revision"), Fail);
+    assert_eq!(decision(&swapped_lock, "dependency_manifest_digest"), Pass);
+    assert!(swapped_lock.locked_framework.is_none());
+    let other_config = export(dep, SYNTHETIC_LOCK, b"other", att);
+    assert_eq!(decision(&other_config, "build_configuration_digest"), Fail);
+    let other_manifest = export(b"{}", SYNTHETIC_LOCK, LIFECYCLE_CONFIG, att);
+    assert_eq!(
+        decision(&other_manifest, "dependency_manifest_digest"),
+        Fail
+    );
+    assert!(other_manifest.declared_dependencies.is_none());
+    // An unreadable attestation fails, records no build claim, and still lists its digest.
+    let unreadable = export(dep, SYNTHETIC_LOCK, LIFECYCLE_CONFIG, b"not json");
+    assert_eq!(unreadable.verdict, EvidenceVerdict::Failed);
+    assert_eq!(decision(&unreadable, "attestation_format"), Fail);
+    assert!(unreadable.build.is_none());
+    assert_eq!(unreadable.reproduction.len(), 1);
+    assert_eq!(
+        unreadable.artifacts[0].sha256,
+        format!("{:x}", Sha256::digest(b"not json"))
+    );
+    // A report for another program does not match the attested subject.
+    let mut elsewhere = signed.release.profile.clone();
+    elsewhere.address = Some(Monitored::key(9));
+    let moved = tokenscope_scan::export_verification_evidence(
+        &elsewhere,
+        &ReleaseInputs {
+            attestation: att,
+            dependency_manifest: dep,
+            lockfile: SYNTHETIC_LOCK,
+            build_config: LIFECYCLE_CONFIG,
+        },
+        auth,
+        Some(&signed.binary),
+    );
+    assert_eq!(decision(&moved, "build_subject"), Fail);
+    assert_eq!(moved.verdict, EvidenceVerdict::Failed);
 }

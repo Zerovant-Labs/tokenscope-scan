@@ -317,6 +317,17 @@ pub fn verify_release_evidence(
     )
 }
 
+/// Version, release identifier and validity window of an attestation.
+fn release_shape_valid(attestation: &ReleaseAttestation) -> bool {
+    let window = (attestation.issued_at, attestation.expires_at);
+    let valid_window = match attestation.schema_version {
+        1 => window == (None, None),
+        2 => matches!(window, (Some(issued), Some(expires)) if issued < expires),
+        _ => false,
+    };
+    valid_window && !attestation.release.trim().is_empty()
+}
+
 /// Check release bytes whose attestation digest the caller has already authenticated.
 fn check_release(
     report: &ScanReport,
@@ -327,13 +338,7 @@ fn check_release(
     build_config_bytes: &[u8],
 ) -> Result<VerifiedRelease, ReleaseEvidenceError> {
     let attestation: ReleaseAttestation = serde_json::from_slice(attestation_bytes)?;
-    let window = (attestation.issued_at, attestation.expires_at);
-    let valid_window = match attestation.schema_version {
-        1 => window == (None, None),
-        2 => matches!(window, (Some(issued), Some(expires)) if issued < expires),
-        _ => false,
-    };
-    if !valid_window || attestation.release.trim().is_empty() {
+    if !release_shape_valid(&attestation) {
         return Err(ReleaseEvidenceError::InvalidRelease);
     }
     if attestation.dependency_manifest_sha256 != hex(&Sha256::digest(dependency_manifest_bytes)) {
@@ -364,7 +369,7 @@ fn check_release(
 const FRAMEWORK_SOURCE: &str = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git";
 
 /// Framework revision a lockfile actually resolves.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameworkLock {
     /// Full Git commit shared by every Framework package.
     pub revision: String,
@@ -470,7 +475,7 @@ pub fn verify_framework_revision(
 }
 
 /// Why a rebuild could not be compared with the deployed binary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceBinaryGap {
     /// The report has no usable program digest.
@@ -488,8 +493,32 @@ pub enum SourceBinaryGap {
     EmptyRebuiltBinary,
 }
 
+impl SourceBinaryGap {
+    /// Why the comparison could not be made, and what would allow it.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::NoObservedBinary => {
+                "The report has no usable program digest, so there is nothing to compare against."
+            }
+            Self::NoAttestation => {
+                "No attestation names the source of this binary, so a rebuild has nothing to be checked against."
+            }
+            Self::InvalidAttestation => {
+                "The attestation is malformed and cannot identify a source."
+            }
+            Self::AttestationSubjectDiffers => {
+                "The attestation describes another target or another binary than the report observed. For the same target, the deployed code may have changed after the attestation."
+            }
+            Self::NoRebuiltBinary => {
+                "No rebuilt binary was supplied. Rebuild from the attested source and pass the result."
+            }
+            Self::EmptyRebuiltBinary => "The rebuilt binary has no bytes beyond zero padding.",
+        }
+    }
+}
+
 /// Result of comparing a rebuilt binary with the deployed one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SourceBinaryComparison {
     /// The rebuilt binary is the deployed binary the attestation describes.
@@ -1045,6 +1074,489 @@ pub fn verify_release_lifecycle(
         release,
         publisher: signer.key.address(),
     })
+}
+
+/// Version of the portable verification evidence.
+pub const EVIDENCE_VERSION: u32 = 1;
+
+/// Outcome of one verification decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionOutcome {
+    /// The check ran and the inputs agree.
+    Pass,
+    /// The check ran and the inputs disagree, or the claim is invalid.
+    Fail,
+    /// The check could not be made. This is neither a pass nor a failure.
+    Unverifiable,
+}
+
+/// One named verification decision with the reason for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceDecision {
+    /// Stable name of the check.
+    pub check: String,
+    /// Result.
+    pub outcome: DecisionOutcome,
+    /// What was compared or what was missing.
+    pub detail: String,
+}
+
+/// Overall reading of the decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceVerdict {
+    /// Every decision passed.
+    Verified,
+    /// At least one decision failed.
+    Failed,
+    /// Nothing failed, but at least one decision could not be made.
+    Unverifiable,
+}
+
+/// A named artifact and its SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceArtifact {
+    /// What the bytes are.
+    pub name: String,
+    /// SHA-256 of the exact bytes, in lowercase hexadecimal.
+    pub sha256: String,
+}
+
+/// The program the evidence is about, as the saved report recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceSubject {
+    /// Program address.
+    pub address: Option<String>,
+    /// Cluster.
+    pub cluster: Option<Cluster>,
+    /// Normalized SHA-256 of the observed binary.
+    pub observed_elf_sha256: Option<String>,
+}
+
+/// How, and how far, the release was authenticated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceTrust {
+    /// `none`, `sha256_pin` or `ed25519_signature`.
+    pub method: String,
+    /// Base58 key whose signature was accepted, when it was.
+    pub publisher: Option<String>,
+    /// `issued_at` of the attestation, when it has one.
+    pub issued_at: Option<u64>,
+    /// `expires_at` of the attestation, when it has one.
+    pub expires_at: Option<u64>,
+    /// The caller-supplied time the lifecycle was checked at, when it was.
+    pub checked_at: Option<u64>,
+    /// What this evidence does not show.
+    pub limitations: Vec<String>,
+}
+
+/// Portable record of what was verified about a release, with its inputs' digests.
+///
+/// It is built from caller-supplied bytes by [`export_verification_evidence`], carries no
+/// secrets and no file paths, and serializes to the same bytes for the same inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerificationEvidence {
+    /// Evidence version, [`EVIDENCE_VERSION`].
+    pub version: u32,
+    /// Overall reading of the decisions.
+    pub verdict: EvidenceVerdict,
+    /// Program the evidence concerns.
+    pub subject: EvidenceSubject,
+    /// Digests of every supplied artifact.
+    pub artifacts: Vec<EvidenceArtifact>,
+    /// The publisher's declared build claim, when the attestation could be read.
+    pub build: Option<BuildAttestation>,
+    /// The publisher's declared dependency manifest, when it could be read.
+    pub declared_dependencies: Option<DependencyManifest>,
+    /// What the supplied lockfile actually resolves, when it resolves Framework packages.
+    pub locked_framework: Option<FrameworkLock>,
+    /// Source-to-binary comparison.
+    pub source_to_binary: SourceBinaryComparison,
+    /// Every decision, in a fixed order.
+    pub decisions: Vec<EvidenceDecision>,
+    /// Authentication method and its limits.
+    pub trust: EvidenceTrust,
+    /// Steps a person can follow to reproduce the binary and compare it.
+    pub reproduction: Vec<String>,
+}
+
+/// How the attestation is authenticated in an export.
+#[derive(Debug, Clone, Copy)]
+pub enum EvidenceAuthentication<'a> {
+    /// No pin or key. The export records that nothing authenticated the attestation.
+    None,
+    /// The caller's independently obtained SHA-256 of the exact attestation bytes.
+    Pin(&'a str),
+    /// A signature checked against the caller's trust at the caller's time.
+    Signature {
+        /// Keys, revocations and supersessions.
+        trust: &'a PublisherTrust,
+        /// Unix seconds.
+        now: u64,
+        /// Signature over [`RELEASE_SIGNATURE_DOMAIN`] and the attestation bytes.
+        signature: &'a [u8],
+    },
+}
+
+impl VerificationEvidence {
+    /// Deterministic pretty JSON.
+    pub fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(self).expect("evidence is plain data")
+    }
+
+    /// Read exported evidence. Unknown fields and other versions are refused.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, EvidenceError> {
+        let evidence: Self = serde_json::from_slice(bytes)?;
+        if evidence.version != EVIDENCE_VERSION {
+            return Err(EvidenceError::UnsupportedVersion);
+        }
+        Ok(evidence)
+    }
+
+    /// SHA-256 of [`Self::to_json`], for citing this evidence.
+    pub fn sha256(&self) -> String {
+        hex(&Sha256::digest(self.to_json()))
+    }
+}
+
+/// Why exported evidence was not read.
+#[derive(Debug, thiserror::Error)]
+pub enum EvidenceError {
+    /// The bytes are not evidence of the supported shape.
+    #[error("evidence is malformed: {0}")]
+    Malformed(#[from] serde_json::Error),
+    /// The evidence has another version.
+    #[error("unsupported evidence version")]
+    UnsupportedVersion,
+}
+
+/// Run every release check on the supplied bytes and record each decision, passing or not.
+///
+/// Unlike [`verify_release_evidence`] this never stops at the first problem: a failure or a
+/// gap becomes a decision, so the export shows everything that was and was not established.
+/// Scan builds nothing; `rebuilt_elf` is a binary the caller rebuilt from the attested source.
+/// The report, the trust and the clock are the caller's to authenticate.
+pub fn export_verification_evidence(
+    report: &ScanReport,
+    inputs: &ReleaseInputs<'_>,
+    authentication: EvidenceAuthentication<'_>,
+    rebuilt_elf: Option<&[u8]>,
+) -> VerificationEvidence {
+    use DecisionOutcome::{Fail, Pass, Unverifiable};
+
+    let digest = |bytes: &[u8]| hex(&Sha256::digest(bytes));
+    let attestation_sha256 = digest(inputs.attestation);
+    let mut artifacts = vec![
+        EvidenceArtifact {
+            name: "release attestation".into(),
+            sha256: attestation_sha256.clone(),
+        },
+        EvidenceArtifact {
+            name: "dependency manifest".into(),
+            sha256: digest(inputs.dependency_manifest),
+        },
+        EvidenceArtifact {
+            name: "Cargo.lock".into(),
+            sha256: digest(inputs.lockfile),
+        },
+        EvidenceArtifact {
+            name: "build configuration".into(),
+            sha256: digest(inputs.build_config),
+        },
+    ];
+    if let Some(rebuilt) = rebuilt_elf {
+        artifacts.push(EvidenceArtifact {
+            name: "rebuilt binary, trailing zeros removed".into(),
+            sha256: digest(trim_elf(rebuilt)),
+        });
+    }
+
+    let attestation: Option<ReleaseAttestation> = serde_json::from_slice(inputs.attestation).ok();
+    let manifest: Option<DependencyManifest> =
+        serde_json::from_slice(inputs.dependency_manifest).ok();
+    let mut decisions = Vec::new();
+    let mut decide = |check: &str, outcome: DecisionOutcome, detail: String| {
+        decisions.push(EvidenceDecision {
+            check: check.into(),
+            outcome,
+            detail,
+        });
+    };
+
+    // Authentication and lifecycle.
+    let mut publisher = None;
+    let mut method = "none";
+    let mut checked_at = None;
+    match authentication {
+        EvidenceAuthentication::None => {
+            decide(
+                "attestation_authentication",
+                Unverifiable,
+                "no pin or trusted key was supplied".into(),
+            );
+            decide(
+                "release_lifecycle",
+                Unverifiable,
+                "an unauthenticated attestation cannot establish current trust".into(),
+            );
+        }
+        EvidenceAuthentication::Pin(pin) => {
+            method = "sha256_pin";
+            if pin == attestation_sha256 {
+                decide(
+                    "attestation_authentication",
+                    Pass,
+                    "the attestation bytes match the supplied pin".into(),
+                );
+            } else {
+                decide(
+                    "attestation_authentication",
+                    Fail,
+                    "the attestation bytes do not match the supplied pin".into(),
+                );
+            }
+            decide(
+                "release_lifecycle",
+                Unverifiable,
+                "a pin carries no signer, clock or revocation data, so expiry and supersession were not checked".into(),
+            );
+        }
+        EvidenceAuthentication::Signature {
+            trust,
+            now,
+            signature,
+        } => {
+            method = "ed25519_signature";
+            checked_at = Some(now);
+            match verify_release_lifecycle(report, trust, now, signature, inputs) {
+                Ok(signed) => {
+                    publisher = Some(signed.publisher);
+                    decide(
+                        "attestation_authentication",
+                        Pass,
+                        "the signature verifies under a trusted, unrevoked key".into(),
+                    );
+                    decide(
+                        "release_lifecycle",
+                        Pass,
+                        "within its validity window and neither revoked nor superseded".into(),
+                    );
+                }
+                Err(
+                    e @ (ReleaseLifecycleError::NoTrustEvidence
+                    | ReleaseLifecycleError::Signature
+                    | ReleaseLifecycleError::KeyRevoked),
+                ) => {
+                    decide("attestation_authentication", Fail, e.to_string());
+                    decide(
+                        "release_lifecycle",
+                        Unverifiable,
+                        "the signature was not accepted, so the lifecycle was not evaluated".into(),
+                    );
+                }
+                Err(ReleaseLifecycleError::Release(_)) => {
+                    decide(
+                        "attestation_authentication",
+                        Pass,
+                        "the signature verifies under a trusted, unrevoked key".into(),
+                    );
+                    decide(
+                        "release_lifecycle",
+                        Unverifiable,
+                        "local evidence did not match, so the lifecycle was not evaluated".into(),
+                    );
+                }
+                Err(e) => {
+                    decide(
+                        "attestation_authentication",
+                        Pass,
+                        "the signature verifies under a trusted, unrevoked key".into(),
+                    );
+                    decide("release_lifecycle", Fail, e.to_string());
+                }
+            }
+        }
+    }
+
+    // The attestation and the artifacts it binds.
+    match &attestation {
+        Some(a) if release_shape_valid(a) => decide(
+            "attestation_format",
+            Pass,
+            format!(
+                "version {} attestation for release {}",
+                a.schema_version, a.release
+            ),
+        ),
+        Some(_) => decide(
+            "attestation_format",
+            Fail,
+            "unsupported version, empty release or invalid validity window".into(),
+        ),
+        None => decide(
+            "attestation_format",
+            Fail,
+            "the attestation is not readable JSON of the supported shape".into(),
+        ),
+    }
+    let compare = |expected: Option<&str>, actual: String, what: &str| match expected {
+        Some(expected) if expected == actual => {
+            (Pass, format!("{what} matches the attested digest"))
+        }
+        Some(_) => (Fail, format!("{what} differs from the attested digest")),
+        None => (Fail, format!("no attested digest to compare {what} with")),
+    };
+    let (outcome, detail) = compare(
+        attestation
+            .as_ref()
+            .map(|a| a.dependency_manifest_sha256.as_str()),
+        digest(inputs.dependency_manifest),
+        "the dependency manifest",
+    );
+    decide("dependency_manifest_digest", outcome, detail);
+    let (outcome, detail) = compare(
+        manifest.as_ref().map(|m| m.cargo_lock_sha256.as_str()),
+        digest(inputs.lockfile),
+        "Cargo.lock",
+    );
+    decide("lockfile_digest", outcome, detail);
+    let (outcome, detail) = compare(
+        attestation
+            .as_ref()
+            .map(|a| a.build.build_config_sha256.as_str()),
+        digest(inputs.build_config),
+        "the build configuration",
+    );
+    decide("build_configuration_digest", outcome, detail);
+
+    // Framework identity declared by the publisher against the lockfile that builds it.
+    let locked_framework = framework_lock(inputs.lockfile).ok();
+    match &manifest {
+        Some(m) => match verify_framework_revision(inputs.lockfile, &m.framework_revision) {
+            Ok(locked) => decide(
+                "framework_revision",
+                Pass,
+                format!(
+                    "the lockfile resolves {} for {} package(s)",
+                    locked.revision,
+                    locked.packages.len()
+                ),
+            ),
+            Err(e) => decide("framework_revision", Fail, e.to_string()),
+        },
+        None => decide(
+            "framework_revision",
+            Fail,
+            "the dependency manifest is not readable JSON of the supported shape".into(),
+        ),
+    }
+
+    // The attested claim against the saved report, then against a rebuild.
+    let claim = attestation.as_ref().map(|a| &a.build);
+    match build_evidence(report, claim) {
+        Ok(BuildEvidence::VerifiedAttestation { .. }) => decide(
+            "build_subject",
+            Pass,
+            "the attestation names this report's address, cluster and binary".into(),
+        ),
+        Ok(BuildEvidence::Unavailable) => decide(
+            "build_subject",
+            Unverifiable,
+            "the report has no usable program digest".into(),
+        ),
+        Ok(BuildEvidence::ObservedDigest { .. }) => decide(
+            "build_subject",
+            Unverifiable,
+            "no readable build claim".into(),
+        ),
+        Err(e) => decide("build_subject", Fail, e.to_string()),
+    }
+    let source_to_binary = compare_source_to_binary(report, claim, rebuilt_elf);
+    match &source_to_binary {
+        SourceBinaryComparison::Match { .. } => decide(
+            "source_to_binary",
+            Pass,
+            "the rebuilt binary equals the deployed binary".into(),
+        ),
+        SourceBinaryComparison::Mismatch { .. } => decide(
+            "source_to_binary",
+            Fail,
+            "the rebuilt binary differs from the deployed binary".into(),
+        ),
+        SourceBinaryComparison::Unverifiable { reason } => {
+            decide("source_to_binary", Unverifiable, reason.explain().into());
+        }
+    }
+
+    let verdict = if decisions.iter().any(|d| d.outcome == Fail) {
+        EvidenceVerdict::Failed
+    } else if decisions.iter().any(|d| d.outcome == Unverifiable) {
+        EvidenceVerdict::Unverifiable
+    } else {
+        EvidenceVerdict::Verified
+    };
+
+    let mut limitations = vec![match method {
+        "ed25519_signature" => "A valid signature shows only that the holder of the trusted key signed these bytes. Scan does not show who holds the key.".to_string(),
+        "sha256_pin" => "A pin shows only that these bytes match a digest the caller obtained elsewhere.".to_string(),
+        _ => "Nothing authenticated the attestation.".to_string(),
+    }];
+    limitations.extend([
+        "Scan built nothing. A rebuilt binary, if present, was supplied by the caller.".to_string(),
+        "The saved report, the trust inputs and the clock are the caller's to authenticate; Scan fetches none of them.".to_string(),
+        "Evidence made with synthetic or test keys must not be presented as verification of a real publisher.".to_string(),
+    ]);
+
+    let reproduction = match &attestation {
+        Some(a) => vec![
+            format!("Obtain {} at the full revision {}.", a.build.source_repository, a.build.source_revision),
+            format!("Use the recorded build runtime: {}.", a.build.build_runtime),
+            format!("Use the build configuration whose SHA-256 is {}.", a.build.build_config_sha256),
+            format!(
+                "Build with the Cargo.lock whose SHA-256 is {}, for example with cargo's --locked flag. It resolves Framework revision {}.",
+                manifest.as_ref().map_or("(unreadable manifest)", |m| m.cargo_lock_sha256.as_str()),
+                locked_framework.as_ref().map_or("(none)", |l| l.revision.as_str())
+            ),
+            "Remove trailing zero bytes from the produced program binary and compute its SHA-256.".to_string(),
+            format!(
+                "Compare it with the deployed digest {}. Equal is a match; different is a mismatch.",
+                report.program.as_ref().map_or("(unavailable)", |p| p.elf_sha256.as_str())
+            ),
+            "Pass the rebuilt binary to export_verification_evidence to record the comparison. Scan runs none of these steps.".to_string(),
+        ],
+        None => vec!["The attestation could not be read, so no reproduction steps can be derived.".to_string()],
+    };
+
+    VerificationEvidence {
+        version: EVIDENCE_VERSION,
+        verdict,
+        subject: EvidenceSubject {
+            address: report.address.clone(),
+            cluster: report.cluster,
+            observed_elf_sha256: report.program.as_ref().map(|p| p.elf_sha256.clone()),
+        },
+        artifacts,
+        build: attestation.as_ref().map(|a| a.build.clone()),
+        declared_dependencies: manifest,
+        locked_framework,
+        source_to_binary,
+        decisions,
+        trust: EvidenceTrust {
+            method: method.into(),
+            publisher,
+            issued_at: attestation.as_ref().and_then(|a| a.issued_at),
+            expires_at: attestation.as_ref().and_then(|a| a.expires_at),
+            checked_at,
+            limitations,
+        },
+        reproduction,
+    }
 }
 
 impl ScanReport {
@@ -1639,6 +2151,22 @@ pub fn render_text(r: &ScanReport) -> String {
             } else {
                 emit!("checks    no scored fee comparisons");
             }
+            let explanation = a.explain();
+            let coverage = &explanation.coverage;
+            if a.score.is_none()
+                || !coverage.excluded.is_empty()
+                || !coverage.not_reached.is_empty()
+                || !coverage.without_fee_replay.is_empty()
+            {
+                // A stored score is already on its own line above.
+                for line in explanation
+                    .summary
+                    .iter()
+                    .skip(usize::from(a.score.is_some()))
+                {
+                    emit!("coverage  {line}");
+                }
+            }
         } else {
             emit!("checks    skipped");
         }
@@ -1893,6 +2421,76 @@ pub struct MonitorEvent {
     pub retest: RetestPolicy,
 }
 
+fn field_name(field: MetadataField) -> String {
+    serde_json::to_value(field)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+impl ReportFreshness {
+    /// What this freshness means for a saved report.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Current => "All tracked metadata compared so far agrees with the saved report.",
+            Self::Unknown => {
+                "Some tracked metadata could not be verified. This is not the same as unchanged."
+            }
+            Self::Stale => {
+                "Tracked metadata changed since the saved report. Retesting needs a person's approval."
+            }
+        }
+    }
+}
+
+impl MonitorEvent {
+    /// Stable identity of this event's content, as SHA-256 hex over its canonical JSON.
+    ///
+    /// The same event always gives the same key, across restarts and restores. Reusing a
+    /// `(subscription, sequence)` for a different event, as a restored backup can, gives a
+    /// different key, so consumers should de-duplicate on this rather than on the pair.
+    pub fn idempotency_key(&self) -> String {
+        hex(&Sha256::digest(
+            serde_json::to_vec(self).expect("events are plain data"),
+        ))
+    }
+
+    /// A plain-language reading of the event.
+    pub fn explain(&self) -> String {
+        let names = |fields: &[MetadataField]| {
+            fields
+                .iter()
+                .map(|f| field_name(*f))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut text = match self.kind {
+            MonitorEventKind::MetadataChanged => format!(
+                "Tracked metadata changed: {}. {}",
+                names(&self.changed),
+                self.report_freshness.explain()
+            ),
+            MonitorEventKind::Unverifiable => match self.observed_slot {
+                None => format!(
+                    "Nothing could be read at a finalized slot, so the program was not checked. {}",
+                    self.report_freshness.explain()
+                ),
+                Some(slot) => format!(
+                    "Read at finalized slot {slot}, but some fields could not be compared. {}",
+                    self.report_freshness.explain()
+                ),
+            },
+        };
+        if !self.indeterminate.is_empty() {
+            text.push_str(&format!(
+                " Could not compare: {}.",
+                names(&self.indeterminate)
+            ));
+        }
+        text
+    }
+}
+
 /// Local subscriptions and their change history.
 ///
 /// Nothing runs on its own: the caller decides when to poll and must [`Self::save`] the state.
@@ -1954,7 +2552,22 @@ pub enum MonitorError {
     /// The sink refused an event; delivery stopped and the cursor stays before it.
     #[error("the notification sink refused an event")]
     DeliveryRefused,
+    /// The consumer limit has been reached.
+    #[error("too many consumers")]
+    TooManyConsumers,
+    /// No consumer has this name.
+    #[error("no such consumer")]
+    UnknownConsumer,
+    /// A cursor may only move back to an earlier delivered position.
+    #[error("cursor is not an earlier delivered position")]
+    InvalidCursor,
+    /// Events after the requested cursor have been pruned and cannot be delivered again.
+    #[error("events after that cursor have been pruned")]
+    HistoryPruned,
 }
+
+/// Most consumers one state may track.
+pub const MAX_CONSUMERS: usize = 64;
 
 /// Most subscriptions one state may hold.
 pub const MAX_SUBSCRIPTIONS: usize = 256;
@@ -2070,11 +2683,25 @@ impl Monitor {
         {
             return Err(bad("delivery cursor"));
         }
+        if self.delivered.len() > MAX_CONSUMERS {
+            return Err(bad("too many consumers"));
+        }
+        // Pruning stops at the slowest consumer, so a cursor below the retained history
+        // would mean events were lost without being delivered.
+        let first = self.events.first().map_or(self.next_event, |e| e.sequence);
+        if self.delivered.values().any(|cursor| cursor + 1 < first) {
+            return Err(bad("delivery cursor precedes the retained history"));
+        }
         Ok(())
     }
 
     /// Replace the state at `path` through a temporary file in the same directory.
+    ///
+    /// A file in an older layout, or one that is not monitor state at all, is first copied
+    /// beside it as `<name>.pre-migration-N` or `<name>.unreadable-N`, never overwriting an
+    /// earlier copy. A file of a newer version is refused, not replaced.
     pub fn save(&self, path: &Path) -> Result<(), MonitorError> {
+        Self::keep_backup(path)?;
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(".tmp");
         let mut file = std::fs::File::create(&temporary)?;
@@ -2086,6 +2713,42 @@ impl Monitor {
             std::fs::File::open(directory)?.sync_all()?;
         }
         Ok(())
+    }
+
+    fn keep_backup(path: &Path) -> Result<(), MonitorError> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(file, MAX_STATE_BYTES + 1),
+            &mut bytes,
+        )?;
+        let kind = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) if bytes.len() as u64 <= MAX_STATE_BYTES => match value.get("version") {
+                Some(version) if *version == serde_json::json!(MONITOR_VERSION) => {
+                    if value.get("next_event").is_some() && value.get("delivered").is_some() {
+                        return Ok(());
+                    }
+                    "pre-migration"
+                }
+                Some(_) => return Err(MonitorError::UnsupportedVersion),
+                None => "unreadable",
+            },
+            _ => "unreadable",
+        };
+        for n in 1..=1000 {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(format!(".{kind}-{n}"));
+            let backup = std::path::PathBuf::from(backup);
+            if !backup.exists() {
+                std::fs::write(&backup, &bytes)?;
+                return Ok(());
+            }
+        }
+        Err(MonitorError::Inconsistent("too many state backups"))
     }
 
     /// Active subscriptions.
@@ -2201,6 +2864,7 @@ impl Monitor {
 
     /// Hand every event after `consumer`'s cursor to `sink`, in order, and advance the cursor
     /// after each accepted event. Stops at the first refusal. Returns how many were delivered.
+    /// A consumer seen for the first time starts at the oldest retained event.
     /// Nothing is sent anywhere unless the caller's sink does so.
     pub fn deliver(
         &mut self,
@@ -2215,7 +2879,13 @@ impl Monitor {
         {
             return Err(MonitorError::InvalidConsumer);
         }
-        let mut cursor = self.delivered.get(consumer).copied().unwrap_or(0);
+        if !self.delivered.contains_key(consumer) && self.delivered.len() >= MAX_CONSUMERS {
+            return Err(MonitorError::TooManyConsumers);
+        }
+        // A consumer first seen after pruning starts at the oldest retained event; the pruned
+        // ones were delivered to everyone who existed then and cannot be sent again.
+        let first = self.events.first().map_or(self.next_event, |e| e.sequence);
+        let mut cursor = self.delivered.get(consumer).copied().unwrap_or(first - 1);
         let mut count = 0;
         for event in &self.events[self.events.partition_point(|e| e.sequence <= cursor)..] {
             if sink.deliver(event).is_err() {
@@ -2227,6 +2897,30 @@ impl Monitor {
         }
         self.delivered.insert(consumer.into(), cursor);
         Ok(count)
+    }
+
+    /// The highest sequence handed to `consumer`, or `None` for an unknown consumer.
+    pub fn consumer_cursor(&self, consumer: &str) -> Option<u64> {
+        self.delivered.get(consumer).copied()
+    }
+
+    /// Move `consumer` back to `cursor` so later events are delivered again, for recovery after
+    /// a restore or a lost consumer. A cursor may not move forward, which would skip events, and
+    /// may not precede events that were pruned.
+    pub fn rewind_consumer(&mut self, consumer: &str, cursor: u64) -> Result<(), MonitorError> {
+        let current = *self
+            .delivered
+            .get(consumer)
+            .ok_or(MonitorError::UnknownConsumer)?;
+        if cursor > current {
+            return Err(MonitorError::InvalidCursor);
+        }
+        let first = self.events.first().map_or(self.next_event, |e| e.sequence);
+        if cursor + 1 < first {
+            return Err(MonitorError::HistoryPruned);
+        }
+        self.delivered.insert(consumer.into(), cursor);
+        Ok(())
     }
 
     /// Drop events every known consumer has received. Does nothing without consumers, and
