@@ -416,6 +416,22 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Advisory review | cargo-audit 0.23.0, RustSec `34c4348eb368207fb6b5322181ae126a39881ce6`: exit 1, the same two vulnerability records and four unmaintained packages listed below. No exceptions applied. |
 | Rollback | Restore the previous Framework pin and Scan lock together. |
 
+## Framework revision 8566c88 alignment
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Producer and consumer | `tokenscope-framework` PRs #44 and #45 → `tokenscope-scan` |
+| Scan base | `0ec9e29803530f2c95a854c9d59ce97ad6ffaff6` |
+| Previous Framework revision | `e87f33ed5a16cedddb473bb0630ea2d532cf4bb0` |
+| Selected Framework revision | `8566c88670be339bf5f238c82002903bd6f90a5f` |
+| Scan `Cargo.lock` SHA-256 | `bbb62d78e282b8467a654bf37a530c8c7cb4c031e7dc9da84f3edc002bb42d8e` |
+| Interface versions | SCAN-V1, declaration identity v1 and monitor events v1, unchanged |
+| Changed semantics | None in Scan. Framework reports an empty source diff for `tokenscope-adapter`, `tokenscope-executor` and `tokenscope-model` between the two revisions. |
+| Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
+| Framework verification | Framework CI run 50230965775 on #45 (gate, classify, audit, framework) and push run 50232138008 on main, as reported by the Framework worker; the main push run was confirmed complete and successful. |
+| Fixtures | Framework's `fixtures/SHA256SUMS` now lists 11 ELFs. The additions are test-only faulty escrows that are not registered targets. The six production hashes are unchanged. Scan CI rebuilds and verifies the pinned fixtures. |
+| Rollback | Restore the previous Framework pin and Scan lock together. |
+
 ## Scan dependency advisory review
 
 Scan reviews its standalone `Cargo.lock` on lockfile changes and before release handoff. Use a fresh [RustSec advisory snapshot](https://github.com/RustSec/advisory-db) and record its commit, the Scan commit, the lockfile SHA-256 and the [cargo-audit](https://github.com/RustSec/rustsec/blob/main/cargo-audit/README.md) version. Save the full result for review, including warnings and the exit status.
