@@ -1,0 +1,17 @@
+{
+  "program_id": "11111111111111111111111111111112",
+  "program_sha256": "a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6",
+  "token_extensions": [
+    "TransferFeeConfig",
+    "ConfidentialTransferMint",
+    "TransferHook",
+    "FutureExtension"
+  ],
+  "properties": [
+    "fee-accounting",
+    "digest-match",
+    "upgrade-authority-reported",
+    "no-loss-of-funds"
+  ],
+  "prior_program_sha256": "0000000000000000000000000000000000000000000000000000000000000001"
+}

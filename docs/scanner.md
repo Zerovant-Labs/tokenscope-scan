@@ -583,3 +583,27 @@ unmaintained packages. No exceptions were applied.
 Scan owns follow-up review of compatible upgrades. Master O21 receives the
 residual risks for composition and release review. The transitive version
 upgrades require a separate reviewed dependency change.
+
+## Pilot assessment profile
+
+`tokenscope_scan::pilot` (`pilot-v1`) turns an intake scope and one saved
+`ScanReport` into a fixed-layout report. It runs nothing, uses no network and
+adds no check. Each extension and property in the scope maps to an existing
+Scan case or is listed as `UNASSESSED` with a reason.
+
+| Scope item | Scan case | Otherwise |
+| --- | --- | --- |
+| Pinned program digest, property `digest-match` | `program-profile-digest` | unassessed if no digest or no profile |
+| Extension `TransferFeeConfig`, property `fee-accounting` | `autoscan-fee-comparison` (fee replays only) | unassessed, or inconclusive when no replay supports a comparison |
+| Property `upgrade-authority-reported` | `program-profile-upgrade` | unassessed if no profile |
+| `ConfidentialTransfer*` extensions | none | unassessed: amounts are not covered |
+| Any other extension or property | none | unassessed |
+
+Sections are fixed: scope and pinned digest, assessed and not assessed,
+findings with evidence pointers into the saved report, limits restated from
+Framework's `docs/pilot-claims.md`, and retest status from the pinned digests.
+The report prints no score and no coverage percentage. Lists are sorted and
+deduplicated, there is no clock, and the same inputs give identical bytes.
+The synthetic fixture and its expected output are in `fixtures/pilot`; set
+`PILOT_UPDATE_GOLDEN` when running `tests/pilot.rs` to regenerate `report.md`
+after a reviewed change.

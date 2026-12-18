@@ -1,0 +1,97 @@
+{
+  "input": "11111111111111111111111111111112",
+  "status": "program",
+  "summary": "SYNTHETIC protocol fixture: program on devnet, not a real partner program",
+  "address": "11111111111111111111111111111112",
+  "cluster_hint": null,
+  "cluster": "devnet",
+  "found_on": [
+    {
+      "cluster": "devnet",
+      "kind": {
+        "kind": "legacy_program",
+        "loader": "BPFLoader2111111111111111111111111111111111"
+      }
+    }
+  ],
+  "known_name": null,
+  "input_error": null,
+  "program": {
+    "loader": "BPFLoader2111111111111111111111111111111111",
+    "programdata": null,
+    "deploy_slot": null,
+    "upgradeable": false,
+    "upgrade_authority": null,
+    "elf_size": 7729,
+    "elf_sha256": "a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6",
+    "sbpf_version": 3,
+    "references_token_2022": false,
+    "references_spl_token": false,
+    "references_associated_token": false,
+    "anchor_framework": false,
+    "loads_in_svm": true,
+    "load_error": null
+  },
+  "idl": {
+    "address": "(provided)",
+    "name": "sample",
+    "format": "anchor030",
+    "instructions": [
+      "open",
+      "record"
+    ],
+    "resolvable_accounts": 0,
+    "total_accounts": 2
+  },
+  "idl_note": "no Anchor IDL on-chain; using the provided IDL",
+  "notes": [
+    "immutable: no upgrade authority",
+    "bytecode references neither token program directly (it may take the token program as an account)",
+    "Anchor IDL (2 instructions, 0 of 2 accounts derivable from seeds or fixed addresses)"
+  ],
+  "autoscan": {
+    "ran": true,
+    "note": "Synthetic fee results for a synthetic protocol. No real program was run.",
+    "witness_paths": {
+      "open": [
+        "open"
+      ],
+      "record": [
+        "open",
+        "record"
+      ]
+    },
+    "happy_path": [
+      "open",
+      "record"
+    ],
+    "not_reached": [],
+    "not_reached_reasons": {},
+    "profiles": [
+      "mint: 2% transfer fee"
+    ],
+    "checks": [
+      {
+        "instruction": "open",
+        "fee_mint": "mint",
+        "outcome": "ok"
+      },
+      {
+        "instruction": "record",
+        "fee_mint": "mint",
+        "outcome": "mismatch"
+      }
+    ],
+    "findings": [
+      {
+        "rule_id": "T22-FEE-MISMATCH",
+        "severity": "warning",
+        "instruction": "record",
+        "title": "Recorded amount equals the gross amount",
+        "message": "Under a 2% transfer fee the synthetic record instruction stored the amount sent, not the amount received."
+      }
+    ],
+    "score": null
+  },
+  "rpc_errors": []
+}
