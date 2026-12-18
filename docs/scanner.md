@@ -540,6 +540,21 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Fixtures | Framework's `fixtures/SHA256SUMS` now lists 11 ELFs. The additions are test-only faulty escrows that are not registered targets. The six production hashes are unchanged. Scan CI rebuilds and verifies the pinned fixtures. |
 | Rollback | Restore the previous Framework pin and Scan lock together. This does not touch monitor state; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). |
 
+## Framework revision e38ccc2 alignment
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Producer and consumer | `tokenscope-framework` PR #46 → `tokenscope-scan` |
+| Scan base | `3177a872384797c5e104816f773c2cefce5080a2` |
+| Previous Framework revision | `8566c88670be339bf5f238c82002903bd6f90a5f` |
+| Selected Framework revision | `e38ccc28c20ba9753cbc331b6188c43c307a4f5b` |
+| Scan `Cargo.lock` SHA-256 | `934556e3bb7edfbdf764d2887c22276b20eed0d452e67ecb2dbeda0fcd052329` |
+| Interface versions | SCAN-V1, declaration identity v1, monitor events v1 and verification evidence v1, unchanged |
+| Changed semantics | None in Scan. Between the two revisions `tokenscope-adapter` and `tokenscope-executor` are unchanged. `tokenscope-model` gains additions only: a generic economic-model declaration module and position diagnostics (no deleted lines, no manifest change). Scan uses none of them. Customer-specific economic assurance stays blocked until a customer model is supplied. |
+| Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
+| Framework verification | Framework main at `e38ccc2` completed its CI successfully (checked by Scan); the Framework worker reported audit, classify, framework and gate passing on PR #46. Scan CI rebuilds and verifies the pinned fixtures. |
+| Rollback | Restore the previous Framework pin and Scan lock together. This does not touch monitor state; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). |
+
 ## Scan dependency advisory review
 
 Scan reviews its standalone `Cargo.lock` on lockfile changes and before release handoff. Use a fresh [RustSec advisory snapshot](https://github.com/RustSec/advisory-db) and record its commit, the Scan commit, the lockfile SHA-256 and the [cargo-audit](https://github.com/RustSec/rustsec/blob/main/cargo-audit/README.md) version. Save the full result for review, including warnings and the exit status.
