@@ -107,7 +107,29 @@ with retry), malformed JSON, an RPC error object, a missing slot, a wrong
 account count and bad base64 are covered by deterministic tests against a mock
 source and a loopback HTTP stand-in. Only loopback is contacted.
 
-The history grows with each change and has no automatic pruning. Only one
+State is bounded and checked. A state holds at most `MAX_SUBSCRIPTIONS` (256)
+subscriptions and `MAX_EVENTS` (10,000) events, and `load` refuses a file over
+`MAX_STATE_BYTES` (64 MiB). When the history is full, `poll`, `subscribe` and
+`accept_report` return `HistoryFull` before reading anything, so no observation
+is lost, and recording resumes after delivered events are pruned. The next
+sequence is stored separately, so a sequence is never reused after pruning.
+`save` writes a temporary file, syncs it, renames it and syncs the directory.
+`load` treats a missing file as empty and every truncated, empty, padded or
+unknown-field file as an error. It also refuses states that contradict
+themselves: duplicate or malformed subscription ids, a sequence that does not
+increase, a `next_event` at or below the last sequence, or a delivery cursor
+beyond it. Files written before `next_event` and `delivered` existed still load.
+
+`deliver` hands the events after a named consumer's cursor to a caller-supplied
+`EventSink`, in order, and advances the cursor after each accepted event. A
+refusal stops delivery with the cursor before the refused event. Delivery is
+at least once: after a crash between delivery and `save`, an event is repeated,
+so a sink must treat `(subscription, sequence)` as its idempotency key.
+`prune_delivered` drops only events every consumer has received. Scan ships no
+sink and sends nothing. HTTP reads make at most three attempts, only for 429,
+5xx and transport errors; other statuses and RPC errors are not retried.
+
+The history has no automatic pruning. Only one
 process may write a state file at a time.
 
 ### WEB17 handoff
@@ -234,6 +256,34 @@ caller rebuilds the trust when the channel publishes a change.
 - **Order of checks:** signature, key revocation, local evidence, validity window
   present, key period, release revocation, supersession, not yet valid, expired. A
   forged or mismatched release is therefore never reported as merely expired.
+
+`PublisherTrust` is strict about its records. `add_key` refuses an empty
+period and a period that overlaps another period of the same key. Different
+keys may overlap, which is how a rotation hands over. A period includes its
+`not_before` and excludes its `not_after`. Digests must be 64 lowercase
+hexadecimal characters, and a successor identifier must be non-empty text of at
+most 128 characters. Recording the same revocation or supersession twice
+changes nothing; two different successors for one release are refused.
+`revoke_key` is kept in its own list, so it applies to a key added afterwards
+and to a key never listed. `verify_release_lifecycle` returns `NoTrustEvidence`
+for empty trust, and a signature from an unlisted key is `Signature`; missing
+evidence never passes. A trust that names a release as its own successor is
+`InconsistentTrust`.
+
+`PublisherTrust::to_json` and `from_json` save and load trust as version 1
+(`TRUST_VERSION`) with a stable order. Loading refuses unknown fields, another
+version, duplicates, conflicts and any record `add_key` or the other setters
+refuse, and it returns no partial trust. Version 1 and version 2 attestations
+do not mix: a version 1 claim with a window and a version 2 claim without one
+are both invalid.
+
+**Residual risk: backdating by a retired key.** A key whose period has ended
+but which was not revoked can still sign a release that claims an `issued_at`
+inside its old period. Scan cannot see when a signature was made, so such a
+release passes the period check until it expires. Revoke any retired key that
+may have been exposed, keep `expires_at` short, and rebuild trust from the
+owner channel when a key is retired. Revocation of a key rejects every release
+it signed, whatever dates they claim.
 
 Expiry and supersession rest on `issued_at`, `expires_at` and the caller's
 clock and trust data. Rotation does not protect against a retired key that was
@@ -364,6 +414,22 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Reviewed sample manifest SHA-256 | `b42d7ec9218f7725d3098a4d8ed284514f939a5b5a54e546f4c21e74bfd24f9d` |
 | Framework verification | [Hosted main checks](https://github.com/Zerovant-Labs/tokenscope-framework/actions/runs/50027837039) |
 | Advisory review | cargo-audit 0.23.0, RustSec `34c4348eb368207fb6b5322181ae126a39881ce6`: exit 1, the same two vulnerability records and four unmaintained packages listed below. No exceptions applied. |
+| Rollback | Restore the previous Framework pin and Scan lock together. |
+
+## Framework revision 8566c88 alignment
+
+| HANDOFF-1 field | Recorded value |
+| --- | --- |
+| Producer and consumer | `tokenscope-framework` PRs #44 and #45 → `tokenscope-scan` |
+| Scan base | `0ec9e29803530f2c95a854c9d59ce97ad6ffaff6` |
+| Previous Framework revision | `e87f33ed5a16cedddb473bb0630ea2d532cf4bb0` |
+| Selected Framework revision | `8566c88670be339bf5f238c82002903bd6f90a5f` |
+| Scan `Cargo.lock` SHA-256 | `bbb62d78e282b8467a654bf37a530c8c7cb4c031e7dc9da84f3edc002bb42d8e` |
+| Interface versions | SCAN-V1, declaration identity v1 and monitor events v1, unchanged |
+| Changed semantics | None in Scan. Framework reports an empty source diff for `tokenscope-adapter`, `tokenscope-executor` and `tokenscope-model` between the two revisions. |
+| Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
+| Framework verification | Framework CI run 50230965775 on #45 (gate, classify, audit, framework) and push run 50232138008 on main, as reported by the Framework worker; the main push run was confirmed complete and successful. |
+| Fixtures | Framework's `fixtures/SHA256SUMS` now lists 11 ELFs. The additions are test-only faulty escrows that are not registered targets. The six production hashes are unchanged. Scan CI rebuilds and verifies the pinned fixtures. |
 | Rollback | Restore the previous Framework pin and Scan lock together. |
 
 ## Scan dependency advisory review
