@@ -129,6 +129,9 @@ so a sink must treat `(subscription, sequence)` as its idempotency key.
 sink and sends nothing. HTTP reads make at most three attempts, only for 429,
 5xx and transport errors; other statuses and RPC errors are not retried.
 
+A state file saved by this revision cannot be read by earlier revisions; see
+[Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility).
+
 The history has no automatic pruning. Only one
 process may write a state file at a time.
 
@@ -143,8 +146,42 @@ process may write a state file at a time.
 | Approved sample | [events.json](../fixtures/monitoring/events.json), SHA-256 `d4eb4ba924c6acecc6e6821c599326958866a4f3e4fea987488bacd05af1d4b0`, synthetic |
 | Consumer duties | Track the last `sequence` seen. Show `unverifiable` as unknown, never as unchanged. Offer retests only for a person to approve. |
 | Limits | Local library only. No scheduler, hosted service, delivery channel, user accounts or customer activation. Web owns user subscriptions and delivery. Live collection was sampled once on public devnet (read-only, 2026-12-17): recorded slots stayed within an independent finalized-slot bracket, an unchanged program stayed `current`, and an unreachable source gave one `unverifiable` event and left freshness `unknown`. No live change, lagging-node, rate-limit or mainnet case was exercised. |
-| Compatibility and rollback | Additive. Revert the change and discard monitor state files. |
+| Compatibility and rollback | Additive for reports. Monitor state saved by a later revision is not readable by this one; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). Keep state files; do not delete them. |
 | Reviewer | Pending |
+
+## Rollback and monitor state compatibility
+
+Keep every state file. Deleting one discards the baseline, the recorded gaps
+and the history that consumers have been told about, so delete only when a
+person has decided that history is no longer needed and a copy exists.
+
+- **Direction of compatibility.** A revision from `ada0347` onward loads state
+  files written by earlier S11 revisions and fills `next_event` from the
+  history. It always writes `next_event` and `delivered`, so earlier revisions
+  refuse every file it saves, even one with no deliveries, as malformed. An
+  earlier revision still reads a file only if no later revision has saved it.
+- **Before upgrading,** copy each state file and keep the copy with the revision
+  that wrote it. The copy is the only way back to a file the earlier code can
+  read.
+- **To roll back the code,** revert the revision and leave the newer state file
+  where it is, unmodified. Restore the pre-upgrade copy only if the earlier
+  code must keep monitoring. Events recorded after the upgrade exist only in
+  the newer file, so keep it for review.
+- **Sequence numbers can repeat after a restore.** An earlier copy may reuse a
+  `(subscription, sequence)` that a consumer already received from the newer
+  file for a different event. If any event was delivered after the upgrade,
+  reset those consumers' cursors for that state, or discard their imports for
+  it, before resuming. Do not rely on `(subscription, sequence)` to
+  de-duplicate across a restore.
+- **Trust state** is a new file with its own version. Rolling back removes the
+  code that reads it; keep the file.
+- **Framework pin.** Restore the previous pin and the Scan lock together. This
+  is independent of monitor state.
+- **SCAN-V1 reports** and the monitor events sample are unchanged by any of
+  these revisions, so saved reports need no migration.
+
+The [S10 and S11 review checklist](review-s10-s11.md) lists what an independent
+reviewer should confirm.
 
 ## Interpreting AutoScan results
 
@@ -430,7 +467,7 @@ For rollback, restore the previous Framework pin and Scan lock together.
 | Dependency comparison | The lockfile differs only in the three Framework source revisions. Each Framework crate appears once, from one source. |
 | Framework verification | Framework CI run 50230965775 on #45 (gate, classify, audit, framework) and push run 50232138008 on main, as reported by the Framework worker; the main push run was confirmed complete and successful. |
 | Fixtures | Framework's `fixtures/SHA256SUMS` now lists 11 ELFs. The additions are test-only faulty escrows that are not registered targets. The six production hashes are unchanged. Scan CI rebuilds and verifies the pinned fixtures. |
-| Rollback | Restore the previous Framework pin and Scan lock together. |
+| Rollback | Restore the previous Framework pin and Scan lock together. This does not touch monitor state; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). |
 
 ## Scan dependency advisory review
 
