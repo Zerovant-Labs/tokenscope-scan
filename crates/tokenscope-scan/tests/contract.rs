@@ -381,11 +381,16 @@ fn build_attestation_requires_matching_target_and_binary() {
     );
 }
 
+const FRAMEWORK_REVISION: &str = "23cb3df2979ba32e4228f3223f372510533dfd6b";
+
+/// Synthetic lockfile: one Framework crate pinned at `FRAMEWORK_REVISION`.
+const SYNTHETIC_LOCK: &[u8] = b"version = 4\n\n[[package]]\nname = \"tokenscope-model\"\nversion = \"0.1.0\"\nsource = \"git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=23cb3df2979ba32e4228f3223f372510533dfd6b#23cb3df2979ba32e4228f3223f372510533dfd6b\"\n";
+
 #[test]
 fn release_evidence_authenticates_local_inputs_and_preserves_scope() {
     use tokenscope_scan::{ReleaseEvidenceError, verify_release_evidence};
 
-    const LOCK: &[u8] = b"version = 4\n";
+    const LOCK: &[u8] = SYNTHETIC_LOCK;
     const CONFIG: &[u8] = b"fixture configuration\n";
     let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
     let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
@@ -394,7 +399,7 @@ fn release_evidence_authenticates_local_inputs_and_preserves_scope() {
     let dependencies = serde_json::to_vec(&json!({
         "schema_version": 1,
         "cargo_lock_sha256": digest(LOCK),
-        "framework_revision": "23cb3df2979ba32e4228f3223f372510533dfd6b"
+        "framework_revision": FRAMEWORK_REVISION
     }))
     .unwrap();
     let mut claim = json!({
@@ -404,7 +409,7 @@ fn release_evidence_authenticates_local_inputs_and_preserves_scope() {
         "dependency_manifest_sha256": digest(&dependencies)
     });
     let attestation = serde_json::to_vec(&claim).unwrap();
-    let pin = "b47983d3a9e47a180c2c203b5980fa407921701e432a5681a66b77a9f7d00778";
+    let pin = "6759f59083b8ba28a7a60eb57b480dd73d8116a2fb4b43b5630abac16c133984";
     let verified =
         verify_release_evidence(&profile, pin, &attestation, &dependencies, LOCK, CONFIG).unwrap();
     assert_eq!(verified.attestation.build, build);
@@ -1161,4 +1166,229 @@ fn monitor_finalized_reads_require_a_slot_and_a_complete_account_list() {
             .get_finalized_accounts(Cluster::Devnet, &[ADDRESS.into()])
             .is_err()
     );
+}
+
+#[test]
+fn framework_revision_is_checked_against_the_lockfile() {
+    use tokenscope_scan::{FrameworkRevisionError as E, framework_lock, verify_framework_revision};
+
+    let lock =
+        |source: &str| format!("[[package]]\nname = \"tokenscope-model\"\nsource = \"{source}\"\n");
+    let url = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git";
+    let other = "3".repeat(40);
+    let locked = verify_framework_revision(SYNTHETIC_LOCK, FRAMEWORK_REVISION).unwrap();
+    assert_eq!(locked.packages, ["tokenscope-model"]);
+    assert_eq!(
+        verify_framework_revision(SYNTHETIC_LOCK, &other),
+        Err(E::Mismatch {
+            declared: other.clone(),
+            locked: FRAMEWORK_REVISION.into()
+        })
+    );
+    assert_eq!(framework_lock(b"version = 4\n"), Err(E::NotFound));
+    assert_eq!(framework_lock(&[0xff]), Err(E::NotText));
+    assert_eq!(
+        framework_lock(lock(&format!("{url}?rev=main")).as_bytes()),
+        Err(E::Unpinned("tokenscope-model".into()))
+    );
+    assert_eq!(
+        framework_lock(lock(&format!("{url}.evil#{other}")).as_bytes()),
+        Err(E::ForeignSource("tokenscope-model".into()))
+    );
+    assert_eq!(
+        framework_lock(lock("registry+https://github.com/rust-lang/crates.io-index").as_bytes()),
+        Err(E::ForeignSource("tokenscope-model".into()))
+    );
+    let mixed = format!(
+        "{}{}",
+        lock(&format!("{url}#{other}")),
+        lock(&format!("{url}#{FRAMEWORK_REVISION}"))
+    );
+    assert_eq!(framework_lock(mixed.as_bytes()), Err(E::Inconsistent));
+    // Packages without a source are workspace members.
+    let workspace = format!(
+        "[[package]]\nname = \"tokenscope-scan\"\n{}",
+        lock(&format!("{url}#{other}"))
+    );
+    assert_eq!(
+        framework_lock(workspace.as_bytes()).unwrap().revision,
+        other
+    );
+}
+
+/// This repository's own lockfile resolves the revision its manifest declares.
+#[test]
+fn workspace_lockfile_matches_the_declared_framework_revision() {
+    let manifest = include_str!("../Cargo.toml");
+    let declared: Vec<&str> = manifest
+        .lines()
+        .filter(|line| line.starts_with("tokenscope-") && line.contains("tokenscope-framework"))
+        .filter_map(|line| line.split("rev = \"").nth(1)?.split('"').next())
+        .collect();
+    assert!(declared.len() >= 3, "{declared:?}");
+    assert!(declared.iter().all(|rev| *rev == declared[0]));
+    let locked = tokenscope_scan::verify_framework_revision(
+        include_bytes!("../../../Cargo.lock"),
+        declared[0],
+    )
+    .unwrap();
+    assert!(locked.packages.len() >= 3, "{:?}", locked.packages);
+}
+
+#[test]
+fn source_to_binary_comparison_has_three_distinct_outcomes() {
+    use tokenscope_scan::{
+        SourceBinaryComparison as C, SourceBinaryGap as G, compare_source_to_binary,
+    };
+
+    let rebuilt = b"synthetic rebuilt program\0\0\0".to_vec();
+    let digest = format!("{:x}", Sha256::digest(b"synthetic rebuilt program"));
+    let mut profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    profile.program.as_mut().unwrap().elf_sha256 = digest.clone();
+    let claim = mock_build_claim(&profile);
+    let compare =
+        |report: &ScanReport,
+         claim: Option<&tokenscope_scan::BuildAttestation>,
+         elf: Option<&[u8]>| { compare_source_to_binary(report, claim, elf) };
+
+    assert_eq!(
+        compare(&profile, Some(&claim), Some(&rebuilt)),
+        C::Match {
+            elf_sha256: digest.clone()
+        }
+    );
+    // Zero padding does not change the comparison; other bytes do.
+    let different = b"synthetic rebuilt program!";
+    assert_eq!(
+        compare(&profile, Some(&claim), Some(different)),
+        C::Mismatch {
+            rebuilt_sha256: format!("{:x}", Sha256::digest(different)),
+            observed_sha256: digest.clone()
+        }
+    );
+    let gap = |reason| C::Unverifiable { reason };
+    assert_eq!(
+        compare(&profile, Some(&claim), None),
+        gap(G::NoRebuiltBinary)
+    );
+    assert_eq!(
+        compare(&profile, Some(&claim), Some(&[0, 0])),
+        gap(G::EmptyRebuiltBinary)
+    );
+    assert_eq!(
+        compare(&profile, None, Some(&rebuilt)),
+        gap(G::NoAttestation)
+    );
+    let unavailable = serde_json::from_str::<ScanReport>(UNKNOWN).unwrap();
+    assert_eq!(
+        compare(&unavailable, Some(&claim), Some(&rebuilt)),
+        gap(G::NoObservedBinary)
+    );
+    let mut moved = claim.clone();
+    moved.elf_sha256 = "9".repeat(64);
+    assert_eq!(
+        compare(&profile, Some(&moved), Some(&rebuilt)),
+        gap(G::AttestationSubjectDiffers)
+    );
+    let mut invalid = claim.clone();
+    invalid.source_revision = "short".into();
+    assert_eq!(
+        compare(&profile, Some(&invalid), Some(&rebuilt)),
+        gap(G::InvalidAttestation)
+    );
+    // Outcomes are tagged on the wire so consumers cannot read a gap as a match.
+    assert_eq!(
+        serde_json::to_value(gap(G::NoRebuiltBinary)).unwrap(),
+        json!({"outcome": "unverifiable", "reason": "no_rebuilt_binary"})
+    );
+}
+
+/// Synthetic test identity: a fixed seed that signs nothing real.
+fn test_publisher(
+    seed: u8,
+) -> (
+    ring::signature::Ed25519KeyPair,
+    tokenscope_scan::TrustedPublisher,
+) {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap();
+    let trusted = tokenscope_scan::TrustedPublisher::from_base58(
+        &bs58::encode(pair.public_key().as_ref()).into_string(),
+    )
+    .unwrap();
+    (pair, trusted)
+}
+
+#[test]
+fn signed_release_requires_the_trusted_publisher_key() {
+    use tokenscope_scan::{
+        RELEASE_SIGNATURE_DOMAIN, ReleaseEvidenceError, SignedReleaseError, TrustedPublisher,
+        verify_signed_release_evidence,
+    };
+
+    const CONFIG: &[u8] = b"fixture configuration\n";
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let profile = serde_json::from_str::<ScanReport>(PROFILE).unwrap();
+    let mut build = mock_build_claim(&profile);
+    build.build_config_sha256 = digest(CONFIG);
+    let dependencies = serde_json::to_vec(&json!({
+        "schema_version": 1,
+        "cargo_lock_sha256": digest(SYNTHETIC_LOCK),
+        "framework_revision": FRAMEWORK_REVISION
+    }))
+    .unwrap();
+    let attestation = serde_json::to_vec(&json!({
+        "schema_version": 1,
+        "release": "fixture-1",
+        "build": build,
+        "dependency_manifest_sha256": digest(&dependencies)
+    }))
+    .unwrap();
+    let sign = |pair: &ring::signature::Ed25519KeyPair, bytes: &[u8]| {
+        let mut message = RELEASE_SIGNATURE_DOMAIN.to_vec();
+        message.extend_from_slice(bytes);
+        pair.sign(&message).as_ref().to_vec()
+    };
+    let (pair, trusted) = test_publisher(7);
+    let signature = sign(&pair, &attestation);
+    let verify = |who: &TrustedPublisher, signature: &[u8], bytes: &[u8], lock: &[u8]| {
+        verify_signed_release_evidence(&profile, who, signature, bytes, &dependencies, lock, CONFIG)
+    };
+
+    let accepted = verify(&trusted, &signature, &attestation, SYNTHETIC_LOCK).unwrap();
+    assert_eq!(accepted.publisher, trusted.address());
+    assert_eq!(accepted.release.attestation.release, "fixture-1");
+    assert_eq!(accepted.release.attestation_sha256, digest(&attestation));
+
+    // A different key, a flipped byte, a short signature and a signature without the domain
+    // prefix are all rejected.
+    let (other_pair, other) = test_publisher(8);
+    assert!(matches!(
+        verify(&other, &signature, &attestation, SYNTHETIC_LOCK),
+        Err(SignedReleaseError::Signature)
+    ));
+    let mut tampered = attestation.clone();
+    tampered[10] ^= 1;
+    assert!(matches!(
+        verify(&trusted, &signature, &tampered, SYNTHETIC_LOCK),
+        Err(SignedReleaseError::Signature)
+    ));
+    assert!(matches!(
+        verify(&trusted, &signature[..63], &attestation, SYNTHETIC_LOCK),
+        Err(SignedReleaseError::Signature)
+    ));
+    let bare = other_pair.sign(&attestation).as_ref().to_vec();
+    assert!(matches!(
+        verify(&other, &bare, &attestation, SYNTHETIC_LOCK),
+        Err(SignedReleaseError::Signature)
+    ));
+    // A valid signature does not excuse local evidence that differs from the signed claim.
+    assert!(matches!(
+        verify(&trusted, &signature, &attestation, b"version = 4\n"),
+        Err(SignedReleaseError::Release(
+            ReleaseEvidenceError::ArtifactDigest("Cargo.lock")
+        ))
+    ));
+    assert!(TrustedPublisher::from_base58("not a key").is_err());
+    assert!(TrustedPublisher::from_base58("1111").is_err());
 }

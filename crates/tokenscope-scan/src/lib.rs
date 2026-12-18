@@ -281,6 +281,9 @@ pub enum ReleaseEvidenceError {
     /// Source-to-binary claim failed validation.
     #[error(transparent)]
     Build(#[from] BuildEvidenceError),
+    /// The declared Framework revision is not the one the lockfile resolves.
+    #[error(transparent)]
+    Framework(#[from] FrameworkRevisionError),
 }
 
 /// Verify release evidence from local bytes and an independently trusted SHA-256 pin.
@@ -298,6 +301,25 @@ pub fn verify_release_evidence(
     if trusted_attestation_sha256 != hex(&Sha256::digest(attestation_bytes)) {
         return Err(ReleaseEvidenceError::AttestationDigest);
     }
+    check_release(
+        report,
+        trusted_attestation_sha256,
+        attestation_bytes,
+        dependency_manifest_bytes,
+        lockfile_bytes,
+        build_config_bytes,
+    )
+}
+
+/// Check release bytes whose attestation digest the caller has already authenticated.
+fn check_release(
+    report: &ScanReport,
+    attestation_sha256: &str,
+    attestation_bytes: &[u8],
+    dependency_manifest_bytes: &[u8],
+    lockfile_bytes: &[u8],
+    build_config_bytes: &[u8],
+) -> Result<VerifiedRelease, ReleaseEvidenceError> {
     let attestation: ReleaseAttestation = serde_json::from_slice(attestation_bytes)?;
     if attestation.schema_version != 1 || attestation.release.trim().is_empty() {
         return Err(ReleaseEvidenceError::InvalidRelease);
@@ -312,6 +334,7 @@ pub fn verify_release_evidence(
     if dependencies.cargo_lock_sha256 != hex(&Sha256::digest(lockfile_bytes)) {
         return Err(ReleaseEvidenceError::ArtifactDigest("Cargo.lock"));
     }
+    verify_framework_revision(lockfile_bytes, &dependencies.framework_revision)?;
     if attestation.build.build_config_sha256 != hex(&Sha256::digest(build_config_bytes)) {
         return Err(ReleaseEvidenceError::ArtifactDigest("build configuration"));
     }
@@ -321,7 +344,289 @@ pub fn verify_release_evidence(
     Ok(VerifiedRelease {
         attestation,
         dependencies,
-        attestation_sha256: trusted_attestation_sha256.into(),
+        attestation_sha256: attestation_sha256.into(),
+    })
+}
+
+/// Source of every Framework crate: the one repository a release may declare.
+const FRAMEWORK_SOURCE: &str = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git";
+
+/// Framework revision a lockfile actually resolves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FrameworkLock {
+    /// Full Git commit shared by every Framework package.
+    pub revision: String,
+    /// Names of the Framework packages the lockfile resolves to that commit.
+    pub packages: Vec<String>,
+}
+
+/// Why a lockfile did not establish the declared Framework revision.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FrameworkRevisionError {
+    /// The lockfile is not UTF-8 text.
+    #[error("lockfile is not UTF-8 text")]
+    NotText,
+    /// The lockfile resolves no Framework package.
+    #[error("lockfile resolves no Framework dependency")]
+    NotFound,
+    /// A Framework-named package has a source other than the Framework repository.
+    #[error("lockfile resolves {0} from a source other than the Framework repository")]
+    ForeignSource(String),
+    /// A Framework source is not pinned to a full commit.
+    #[error("lockfile source of {0} is not pinned to a full commit")]
+    Unpinned(String),
+    /// Framework packages resolve to different commits.
+    #[error("lockfile resolves Framework packages to different commits")]
+    Inconsistent,
+    /// The declared revision is not the locked revision.
+    #[error("declared Framework revision {declared} differs from locked {locked}")]
+    Mismatch {
+        /// Revision in the dependency manifest.
+        declared: String,
+        /// Revision the lockfile resolves.
+        locked: String,
+    },
+}
+
+/// Read the Framework commit a `Cargo.lock` resolves.
+///
+/// Every `tokenscope-*` package with a source must come from the Framework repository at one
+/// full commit. Workspace members have no source and are ignored. The parse is textual and
+/// reads only `name` and `source` lines.
+pub fn framework_lock(lockfile_bytes: &[u8]) -> Result<FrameworkLock, FrameworkRevisionError> {
+    let text = std::str::from_utf8(lockfile_bytes).map_err(|_| FrameworkRevisionError::NotText)?;
+    let value = |line: &str, key: &str| {
+        line.strip_prefix(key)
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .and_then(|rest| rest.trim().strip_prefix('"')?.strip_suffix('"'))
+            .map(str::to_string)
+    };
+    let mut packages: Vec<(String, String)> = Vec::new();
+    let mut name = String::new();
+    for line in text.lines().map(str::trim) {
+        if line == "[[package]]" {
+            name.clear();
+        } else if let Some(n) = value(line, "name") {
+            name = n;
+        } else if let Some(source) = value(line, "source") {
+            if !name.starts_with("tokenscope-") {
+                continue;
+            }
+            let Some(rest) = source.strip_prefix(FRAMEWORK_SOURCE) else {
+                return Err(FrameworkRevisionError::ForeignSource(name));
+            };
+            // Anything but `?query` or `#commit` after the URL is another repository.
+            if !rest.starts_with(['?', '#']) {
+                return Err(FrameworkRevisionError::ForeignSource(name));
+            }
+            match rest.rsplit_once('#') {
+                Some((_, commit)) if is_hex(commit, 40) => {
+                    packages.push((name.clone(), commit.to_string()));
+                }
+                _ => return Err(FrameworkRevisionError::Unpinned(name)),
+            }
+        }
+    }
+    let Some((_, revision)) = packages.first().cloned() else {
+        return Err(FrameworkRevisionError::NotFound);
+    };
+    if packages.iter().any(|(_, commit)| *commit != revision) {
+        return Err(FrameworkRevisionError::Inconsistent);
+    }
+    let mut names: Vec<String> = packages.into_iter().map(|(name, _)| name).collect();
+    names.sort();
+    names.dedup();
+    Ok(FrameworkLock {
+        revision,
+        packages: names,
+    })
+}
+
+/// Check a declared Framework revision against the lockfile that will build the release.
+pub fn verify_framework_revision(
+    lockfile_bytes: &[u8],
+    declared: &str,
+) -> Result<FrameworkLock, FrameworkRevisionError> {
+    let locked = framework_lock(lockfile_bytes)?;
+    if locked.revision != declared {
+        return Err(FrameworkRevisionError::Mismatch {
+            declared: declared.into(),
+            locked: locked.revision,
+        });
+    }
+    Ok(locked)
+}
+
+/// Why a rebuild could not be compared with the deployed binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceBinaryGap {
+    /// The report has no usable program digest.
+    NoObservedBinary,
+    /// No attestation says which source the binary came from.
+    NoAttestation,
+    /// The attestation is malformed.
+    InvalidAttestation,
+    /// The attestation names another target or another binary than the report observed.
+    /// When the target matches, the deployed code may have changed since the attestation.
+    AttestationSubjectDiffers,
+    /// No rebuilt binary was supplied.
+    NoRebuiltBinary,
+    /// The rebuilt binary has no bytes beyond zero padding.
+    EmptyRebuiltBinary,
+}
+
+/// Result of comparing a rebuilt binary with the deployed one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SourceBinaryComparison {
+    /// The rebuilt binary is the deployed binary the attestation describes.
+    Match {
+        /// Shared normalized SHA-256.
+        elf_sha256: String,
+    },
+    /// The rebuilt binary differs from the deployed binary.
+    Mismatch {
+        /// SHA-256 of the rebuilt binary after trailing-zero normalization.
+        rebuilt_sha256: String,
+        /// SHA-256 recorded in the report.
+        observed_sha256: String,
+    },
+    /// The comparison could not be made. This is neither a match nor a mismatch.
+    Unverifiable {
+        /// What was missing or rejected.
+        reason: SourceBinaryGap,
+    },
+}
+
+/// Compare a locally rebuilt binary with the binary a saved report observed.
+///
+/// The caller builds from the attested source revision and build configuration, and trusts both
+/// the report and the attestation. This function performs no build. `Match` needs a verified
+/// attestation for the report's target and digest plus a rebuilt binary with the same
+/// normalized digest. Missing or rejected inputs are `Unverifiable`, never `Match`.
+pub fn compare_source_to_binary(
+    report: &ScanReport,
+    attestation: Option<&BuildAttestation>,
+    rebuilt_elf: Option<&[u8]>,
+) -> SourceBinaryComparison {
+    let gap = |reason| SourceBinaryComparison::Unverifiable { reason };
+    let observed = match build_evidence(report, attestation) {
+        Ok(BuildEvidence::Unavailable) => return gap(SourceBinaryGap::NoObservedBinary),
+        Ok(BuildEvidence::ObservedDigest { .. }) => return gap(SourceBinaryGap::NoAttestation),
+        Ok(BuildEvidence::VerifiedAttestation { attestation }) => attestation.elf_sha256,
+        Err(BuildEvidenceError::InvalidIdentity) => {
+            return gap(SourceBinaryGap::InvalidAttestation);
+        }
+        Err(BuildEvidenceError::SubjectMismatch) => {
+            return gap(SourceBinaryGap::AttestationSubjectDiffers);
+        }
+    };
+    let Some(rebuilt) = rebuilt_elf else {
+        return gap(SourceBinaryGap::NoRebuiltBinary);
+    };
+    let rebuilt = trim_elf(rebuilt);
+    if rebuilt.is_empty() {
+        return gap(SourceBinaryGap::EmptyRebuiltBinary);
+    }
+    let rebuilt_sha256 = hex(&Sha256::digest(rebuilt));
+    if rebuilt_sha256 == observed {
+        SourceBinaryComparison::Match {
+            elf_sha256: observed,
+        }
+    } else {
+        SourceBinaryComparison::Mismatch {
+            rebuilt_sha256,
+            observed_sha256: observed,
+        }
+    }
+}
+
+/// Prefix of the bytes a publisher signs, so a release signature cannot be replayed as
+/// another kind of signature.
+pub const RELEASE_SIGNATURE_DOMAIN: &[u8] = b"tokenscope-scan release attestation v1\n";
+
+/// Publisher identity the caller trusts: an Ed25519 public key.
+///
+/// Obtain the key from an authenticated owner channel, never from the attestation itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedPublisher {
+    key: [u8; 32],
+}
+
+/// The trusted publisher key is not a 32-byte base58 value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("publisher key must be a base58 Ed25519 public key of 32 bytes")]
+pub struct PublisherKeyError;
+
+impl TrustedPublisher {
+    /// Parse a base58 public key, the same spelling as a Solana address.
+    pub fn from_base58(key: &str) -> Result<Self, PublisherKeyError> {
+        let bytes = bs58::decode(key)
+            .into_vec()
+            .map_err(|_| PublisherKeyError)?;
+        Ok(Self {
+            key: bytes.try_into().map_err(|_| PublisherKeyError)?,
+        })
+    }
+
+    /// The key in base58.
+    pub fn address(&self) -> String {
+        bs58::encode(self.key).into_string()
+    }
+}
+
+/// Why a signed release was not accepted.
+#[derive(Debug, thiserror::Error)]
+pub enum SignedReleaseError {
+    /// The signature is not 64 bytes or does not verify under the trusted key.
+    #[error("release signature does not verify under the trusted publisher key")]
+    Signature,
+    /// The signed attestation did not match the local evidence.
+    #[error(transparent)]
+    Release(#[from] ReleaseEvidenceError),
+}
+
+/// A release whose attestation the trusted publisher signed and whose local evidence matched.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SignedRelease {
+    /// Release evidence matched to the saved report and lockfile.
+    pub release: VerifiedRelease,
+    /// Base58 key that signed the attestation.
+    pub publisher: String,
+}
+
+/// Verify a publisher's Ed25519 signature over the attestation, then the local evidence.
+///
+/// The signed message is [`RELEASE_SIGNATURE_DOMAIN`] followed by the exact attestation bytes.
+/// A valid signature shows only that the holder of the trusted key signed these bytes; it does
+/// not show that the key belongs to any real publisher. Everything else is checked as in
+/// [`verify_release_evidence`], with the signed attestation's digest as the trust anchor.
+pub fn verify_signed_release_evidence(
+    report: &ScanReport,
+    publisher: &TrustedPublisher,
+    signature: &[u8],
+    attestation_bytes: &[u8],
+    dependency_manifest_bytes: &[u8],
+    lockfile_bytes: &[u8],
+    build_config_bytes: &[u8],
+) -> Result<SignedRelease, SignedReleaseError> {
+    let mut message = RELEASE_SIGNATURE_DOMAIN.to_vec();
+    message.extend_from_slice(attestation_bytes);
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, publisher.key)
+        .verify(&message, signature)
+        .map_err(|_| SignedReleaseError::Signature)?;
+    let release = check_release(
+        report,
+        &hex(&Sha256::digest(attestation_bytes)),
+        attestation_bytes,
+        dependency_manifest_bytes,
+        lockfile_bytes,
+        build_config_bytes,
+    )?;
+    Ok(SignedRelease {
+        release,
+        publisher: publisher.address(),
     })
 }
 

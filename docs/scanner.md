@@ -171,12 +171,55 @@ revision. Verification binds the local manifest, lockfile and configuration
 bytes to their digests. Use the SCAN-V1 trailing-zero convention for the program
 digest and full file bytes for all other digests.
 
-The checked-in regressions use synthetic release claims and lockfile bytes.
-Publisher authorization, trusted pin delivery, build reproduction, release
-publication and product adoption require separate acceptance. Verification
-returns the Framework declaration from the authenticated manifest. Workspace
-composition still verifies its own dependency pins. The local API performs no
-build or external lookup.
+Release verification also reads the lockfile. `framework_lock` returns the one
+full commit that every `tokenscope-*` package with a source resolves to, and
+`verify_framework_revision` rejects a declared revision that differs. It fails
+when the lockfile has no Framework package, resolves one from another source,
+leaves one unpinned or resolves them to different commits. The parse is
+textual and reads only `name` and `source` lines. `verify_release_evidence`
+applies this check after the lockfile digest, so a declaration that the
+lockfile does not support is an error. This tightens the earlier API, which
+checked only the lockfile digest.
+
+`compare_source_to_binary` compares a rebuilt binary with the digest a saved
+report observed. The caller rebuilds from the attested source revision and
+build configuration; Scan performs no build. Padding is normalized as in
+SCAN-V1.
+
+| Outcome | Meaning |
+| --- | --- |
+| `match` | A verified attestation names the report's target and digest, and the rebuilt binary has the same digest. |
+| `mismatch` | The rebuilt binary has a different digest. Both digests are returned. |
+| `unverifiable` | A `reason` names what was missing or rejected: `no_observed_binary`, `no_attestation`, `invalid_attestation`, `attestation_subject_differs`, `no_rebuilt_binary` or `empty_rebuilt_binary`. Never read this as a match. When the target matches, `attestation_subject_differs` can mean the deployed code changed after the attestation. |
+
+`verify_signed_release_evidence` authenticates the attestation with an Ed25519
+signature instead of a pin. The caller supplies a `TrustedPublisher` key, in
+base58, from an authenticated owner channel. The signed message is
+`RELEASE_SIGNATURE_DOMAIN` followed by the exact attestation bytes. The digest
+of those signed bytes then anchors the same checks as `verify_release_evidence`.
+A valid signature shows only that the holder of the trusted key signed those
+bytes. Scan does not decide whose key it is. Verification uses `ring`, which
+the HTTP client already includes.
+
+### Evidence status
+
+The checked-in regressions use synthetic release claims, lockfile bytes and
+test keys derived from fixed seeds. Nothing here verifies a real publisher.
+These items still need external evidence before any claim about a real
+program or publisher:
+
+- A publisher's real Ed25519 key, delivered through an authenticated owner
+  channel, and a release signed with it.
+- A reproducible build of the real source at the attested revision, run in the
+  recorded toolchain, with the rebuilt binary compared to the deployed one.
+- The publisher's real attestation, dependency manifest, lockfile and build
+  configuration for that release.
+- Release publication, key rotation and revocation, which this API does not
+  handle, and product adoption.
+
+Workspace composition still verifies its own dependency pins. The local API
+performs no build or external lookup. SCAN-V1 reports and their comparisons are
+unchanged.
 
 ## SCAN-V1 sample set 1
 

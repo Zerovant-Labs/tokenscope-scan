@@ -3858,6 +3858,7 @@ version = "0.1.0"
 dependencies = [
  "bs58",
  "flate2",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.10.9",
