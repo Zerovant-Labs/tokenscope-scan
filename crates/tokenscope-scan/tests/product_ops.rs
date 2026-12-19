@@ -461,3 +461,115 @@ fn a_development_key_signs_and_verifies_and_is_never_a_production_identity() {
         Err(ProductError::Input(_))
     ));
 }
+
+// ---- inputs that must be refused, and the checked-in result examples ----
+
+#[test]
+fn hostile_inputs_are_refused_without_panics_or_leftover_files() {
+    let dir = Dir::new("hostile");
+    let secret = secret_file(&dir);
+    let (state, ledger) = (dir.path("monitor.json"), dir.path("delivery.json"));
+    std::fs::write(&state, STATE).unwrap();
+
+    // A URL that would put credentials or a token into the output and the saved state.
+    for url in [
+        "http://user:pass@127.0.0.1:9/x",
+        "http://127.0.0.1:9/x?token=abc",
+        "http://127.0.0.1:9/x#frag",
+        "http://127.0.0.1:9/x\nHost: evil",
+    ] {
+        let request = SendRequest::new(&state, &ledger, "c", url, &secret);
+        assert!(
+            matches!(product::send(&request), Err(ProductError::Refused(_))),
+            "{url}"
+        );
+    }
+    // An invalid consumer name writes no delivery state.
+    let request = SendRequest::new(
+        &state,
+        &ledger,
+        "bad name!",
+        "http://127.0.0.1:9/x",
+        &secret,
+    );
+    assert!(product::send(&request).is_err());
+    assert!(!ledger.exists(), "a refused consumer leaves no ledger");
+
+    // Malformed bytes are errors, never panics, in every bytes entry point.
+    let junk: [&[u8]; 6] = [
+        b"",
+        b"{",
+        b"[]",
+        b"null",
+        b"{\"version\":1}",
+        &[0xff, 0xfe, 0x00],
+    ];
+    for bytes in junk {
+        assert!(product::subscriptions_bytes(bytes).is_err());
+        assert!(product::delivery_status_bytes(bytes, None).is_err());
+        assert!(product::delivery_state_bytes(bytes).is_err());
+        assert!(product::monitor_freshness_bytes(bytes, None).is_err());
+        assert!(product::delivery_status_bytes(STATE.as_bytes(), Some(bytes)).is_err());
+    }
+    // An oversized report is refused before it is parsed.
+    let big = vec![b' '; product::MAX_INPUT_BYTES + 1];
+    let chain = Mock::new();
+    assert!(matches!(
+        product::subscribe(&dir.path("big.json"), &big, &[], &chain),
+        Err(ProductError::Refused(_))
+    ));
+    assert!(!dir.path("big.json").exists());
+}
+
+fn fixture_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/examples/ops")
+}
+
+/// Compare with a checked-in result, or rewrite it when `TOKENSCOPE_REGEN_EXAMPLES` is set.
+fn example(name: &str, bytes: &[u8]) {
+    let path = fixture_dir().join(name);
+    if std::env::var_os("TOKENSCOPE_REGEN_EXAMPLES").is_some() {
+        std::fs::write(&path, bytes).unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+}
+
+#[test]
+fn the_send_subscribe_and_poll_results_match_their_checked_in_examples() {
+    let dir = Dir::new("examples");
+    let secret = secret_file(&dir);
+    let server = receiver(&dir, &secret);
+    let (state, ledger) = (dir.path("monitor.json"), dir.path("delivery.json"));
+    std::fs::write(&state, STATE).unwrap();
+    let sent = product::send(&SendRequest::new(
+        &state,
+        &ledger,
+        "web",
+        &server.url,
+        &secret,
+    ))
+    .unwrap();
+    // The port is the one thing that differs between runs.
+    let port = server
+        .url
+        .rsplit_once(':')
+        .unwrap()
+        .1
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
+    let stable = String::from_utf8(sent.json).unwrap().replace(&port, "PORT");
+    example("send-result.json", stable.as_bytes());
+
+    let monitor = dir.path("watch.json");
+    let chain = Mock::new();
+    let added = product::subscribe(&monitor, &chain.report(), &[], &chain).unwrap();
+    example("subscribe-result.json", &added.json);
+    chain.advance(|c| {
+        c.deploy_slot = 20;
+        c.elf = b"\x7fELF synthetic v2";
+    });
+    let polled = product::poll(&monitor, "sub-1", &chain).unwrap();
+    example("poll-result.json", &polled.json);
+}

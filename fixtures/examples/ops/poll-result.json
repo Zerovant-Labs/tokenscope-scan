@@ -1,0 +1,78 @@
+{
+  "event": {
+    "address": "11111111111111111111111111111112",
+    "changed": [
+      "deploy_slot",
+      "elf_sha256"
+    ],
+    "cluster": "devnet",
+    "current": {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "configuration_scope": "accounts-v1:",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 20
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "05cca4023cbe9788e6f467af0ceb318eb95baa818c40edd3795b45750a94e6ff"
+      },
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "observed_slot": 1001,
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+      }
+    },
+    "indeterminate": [],
+    "kind": "metadata_changed",
+    "observed_slot": 1001,
+    "previous": {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "configuration_scope": "accounts-v1:",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 10
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "a40df7cbd3ee4e10b46fdac65948abfa07c5a55e9fa21cdd4910a558e1df1c5f"
+      },
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "observed_slot": 1000,
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+      }
+    },
+    "report_freshness": "stale",
+    "retest": "requires_human_approval",
+    "sequence": 1,
+    "subscription": "sub-1"
+  },
+  "learned": true,
+  "provenance": {
+    "delivery": "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+    "observation_source": "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+    "state_file": "local file, not signed"
+  },
+  "report_freshness": "stale",
+  "schema": "tokenscope-scan.poll-result.v1",
+  "subscription": "sub-1"
+}

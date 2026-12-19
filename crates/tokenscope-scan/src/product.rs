@@ -247,6 +247,16 @@ fn existing_monitor(state: &Path) -> Result<Monitor, ProductError> {
     Monitor::load(state).map_err(monitor_error)
 }
 
+/// Largest report or document the operations accept from a caller, in bytes.
+pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+fn bounded(bytes: &[u8]) -> Result<&[u8], ProductError> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err(refused("the input exceeds the size limit"));
+    }
+    Ok(bytes)
+}
+
 /// Settings for [`send`].
 #[derive(Debug, Clone)]
 pub struct SendRequest<'a> {
@@ -300,6 +310,12 @@ pub fn send(request: &SendRequest) -> Result<ProductOutput, ProductError> {
     if !request.url.starts_with("http://") {
         return Err(refused(
             "only http receivers are supported (there is no TLS); use a loopback receiver",
+        ));
+    }
+    // The URL is printed and saved in the delivery state, so it carries no credentials or query.
+    if request.url.contains(['?', '#', '@']) || request.url.chars().any(char::is_control) {
+        return Err(refused(
+            "the receiver URL must not contain a query, fragment, credentials or control characters",
         ));
     }
     let loopback = match delivery::receiver_is_loopback(request.url) {
@@ -393,7 +409,7 @@ pub fn subscribe(
     configuration_accounts: &[String],
     source: &dyn AccountSource,
 ) -> Result<ProductOutput, ProductError> {
-    let report: ScanReport = serde_json::from_slice(report_json).map_err(input)?;
+    let report: ScanReport = serde_json::from_slice(bounded(report_json)?).map_err(input)?;
     let mut monitor = Monitor::load(state).map_err(monitor_error)?;
     let before = last_sequence(&monitor);
     let id = monitor
@@ -674,7 +690,7 @@ pub fn sign_report(
 ) -> Result<ProductOutput, ProductError> {
     dev_key_id(key_id)?;
     let seed = provenance::read_synthetic_seed(seed_file).map_err(refused)?;
-    let report: Value = serde_json::from_slice(report_json).map_err(input)?;
+    let report: Value = serde_json::from_slice(bounded(report_json)?).map_err(input)?;
     let signed = provenance::sign_report(report, key_id, &seed, signed_at).map_err(input)?;
     let digest = signed["provenance"]["payload_sha256"]
         .as_str()

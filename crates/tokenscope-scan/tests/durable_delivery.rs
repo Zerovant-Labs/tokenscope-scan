@@ -394,6 +394,34 @@ fn the_product_entry_point_renders_the_state_with_its_provenance() {
     ));
 }
 
+/// Read one whole request (head and body), so the answer is never sent into an unread request,
+/// which would reset the connection.
+fn read_request(stream: &mut std::net::TcpStream) {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let Ok(n) = stream.read(&mut chunk) else {
+            return;
+        };
+        if n == 0 {
+            return;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+        let length = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        if raw.len() >= end + 4 + length {
+            return;
+        }
+    }
+}
+
 /// A receiver that answers every request with `status` and counts them.
 fn fixed_status_server(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<u32>) {
     fixed_server(status, body, false)
@@ -417,8 +445,7 @@ fn fixed_server(
                     stream
                         .set_read_timeout(Some(Duration::from_millis(200)))
                         .unwrap();
-                    let mut buffer = [0u8; 65536];
-                    let _ = stream.read(&mut buffer);
+                    read_request(&mut stream);
                     if chunked {
                         let (a, b) = body.split_at(body.len() / 2);
                         let _ = write!(
@@ -503,8 +530,7 @@ fn a_chunked_acknowledgement_is_read_and_a_truncated_one_is_retried() {
     let server = std::thread::spawn(move || {
         for _ in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0u8; 65536];
-            let _ = stream.read(&mut buffer);
+            read_request(&mut stream);
             let _ = stream.write_all(
                 b"HTTP/1.1 200 X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n29\r\n{\"status\":\"acc",
             );
