@@ -878,7 +878,7 @@ or `ProductError::Refused` (a rule said no). State files are written one process
 | `delivery_status(state, ledger)` | `tokenscope-scan.delivery-status.v1` | Subscriptions with freshness, each consumer's cursor and pending count, and the delivery state when the ledger exists. |
 | `sign_report(report_json, key_id, seed_file, signed_at)` | `tokenscope-scan.signed-report.v1` | Sign a saved report with a development key. The seed file must start with `SYNTHETIC` and the key id with `synthetic-`; anything else is refused. |
 | `generate_dev_key(seed_file, key_id)` | `tokenscope-scan.dev-key.v1` | Create a synthetic key: an owner-only seed file (never overwritten, never printed) and the `signers_entry` to put in a signers file marked `"synthetic": true`. |
-| `monitor_freshness_bytes(state_json, slot)`, `delivery_state_bytes(ledger_json)` | as the file variants | The read-only views on bytes already held. |
+| `monitor_freshness_bytes(state_json, slot)`, `delivery_state_bytes(ledger_json)`, `subscriptions_bytes(state_json)`, `delivery_status_bytes(state_json, ledger_json: Option<&[u8]>)` | as the file variants | The read-only views on bytes already held; empty or malformed input is an error, never an empty monitor. Expected outputs on the monitor example are in `fixtures/examples/ops/`. |
 
 `subscribe` and `poll` read only the `AccountSource` passed in. A test passes a mock; a caller with
 a configured endpoint passes `rpc::HttpRpc::with_endpoint(cluster, url)`.

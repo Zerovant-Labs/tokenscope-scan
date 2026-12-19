@@ -470,9 +470,30 @@ pub fn poll(
     document(POLL_SCHEMA, &value, text)
 }
 
+/// A saved state's bytes: the file must exist, as a missing one would read as an empty monitor.
+fn read_state(state: &Path) -> Result<Vec<u8>, ProductError> {
+    if !state.is_file() {
+        return Err(input("no monitor state file at that path"));
+    }
+    std::fs::read(state).map_err(input)
+}
+
+/// A monitor from bytes held by the caller; empty input is an error, never an empty monitor.
+fn monitor_from_bytes(state_json: &[u8]) -> Result<Monitor, ProductError> {
+    if state_json.is_empty() {
+        return Err(input("no monitor state"));
+    }
+    Monitor::from_slice(state_json).map_err(monitor_error)
+}
+
 /// The watched programs of a saved state. Schema [`SUBSCRIPTIONS_SCHEMA`].
 pub fn subscriptions(state: &Path) -> Result<ProductOutput, ProductError> {
-    let monitor = existing_monitor(state)?;
+    subscriptions_bytes(&read_state(state)?)
+}
+
+/// [`subscriptions`] on the saved state's bytes, for a read-only view.
+pub fn subscriptions_bytes(state_json: &[u8]) -> Result<ProductOutput, ProductError> {
+    let monitor = monitor_from_bytes(state_json)?;
     let rows: Vec<Value> = monitor
         .subscriptions()
         .iter()
@@ -559,7 +580,20 @@ pub fn prune(state: &Path) -> Result<ProductOutput, ProductError> {
 /// Status of the subscriptions and the consumers of a saved state, with the delivery state when
 /// `ledger` names one that exists. Schema [`DELIVERY_STATUS_SCHEMA`].
 pub fn delivery_status(state: &Path, ledger: Option<&Path>) -> Result<ProductOutput, ProductError> {
-    let monitor = existing_monitor(state)?;
+    let state_json = read_state(state)?;
+    let ledger_json = match ledger {
+        Some(path) if path.is_file() => Some(std::fs::read(path).map_err(input)?),
+        _ => None,
+    };
+    delivery_status_bytes(&state_json, ledger_json.as_deref())
+}
+
+/// [`delivery_status`] on the saved state's bytes and, when there is one, the ledger's bytes.
+pub fn delivery_status_bytes(
+    state_json: &[u8],
+    ledger_json: Option<&[u8]>,
+) -> Result<ProductOutput, ProductError> {
+    let monitor = monitor_from_bytes(state_json)?;
     let latest = last_sequence(&monitor);
     let freshness = delivery::freshness(&monitor, None);
     let consumers: Vec<Value> = monitor
@@ -572,16 +606,13 @@ pub fn delivery_status(state: &Path, ledger: Option<&Path>) -> Result<ProductOut
             })
         })
         .collect();
-    let delivery_state = match ledger {
-        Some(path) if path.is_file() => {
-            let bytes = std::fs::read(path).map_err(input)?;
-            Some(
-                durable::DeliveryLedger::from_json(&bytes)
-                    .map_err(input)?
-                    .report(),
-            )
-        }
-        _ => None,
+    let delivery_state = match ledger_json {
+        Some(bytes) => Some(
+            durable::DeliveryLedger::from_json(bytes)
+                .map_err(input)?
+                .report(),
+        ),
+        None => None,
     };
     let value = json!({
         "schema": DELIVERY_STATUS_SCHEMA,

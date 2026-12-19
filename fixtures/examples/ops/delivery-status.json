@@ -1,0 +1,49 @@
+{
+  "consumers": [],
+  "delivery_state": null,
+  "latest_sequence": 3,
+  "provenance": {
+    "delivery": "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+    "observation_source": "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+    "state_file": "local file, not signed"
+  },
+  "schema": "tokenscope-scan.delivery-status.v1",
+  "subscriptions": [
+    {
+      "address": "11111111111111111111111111111112",
+      "last_observed_slot": 1100,
+      "meaning": "All tracked metadata compared so far agrees with the saved report.",
+      "never_observed": false,
+      "report_freshness": "current",
+      "slots_since_observed": null,
+      "subscription": "sub-1"
+    },
+    {
+      "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+      "last_observed_slot": 2005,
+      "meaning": "Tracked metadata changed since the saved report. Retesting needs a person's approval.",
+      "never_observed": false,
+      "report_freshness": "stale",
+      "slots_since_observed": null,
+      "subscription": "sub-2"
+    },
+    {
+      "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      "last_observed_slot": null,
+      "meaning": "Some tracked metadata could not be verified. This is not the same as unchanged.",
+      "never_observed": true,
+      "report_freshness": "unknown",
+      "slots_since_observed": null,
+      "subscription": "sub-3"
+    },
+    {
+      "address": "Stake11111111111111111111111111111111111111",
+      "last_observed_slot": 4007,
+      "meaning": "Tracked metadata changed since the saved report. Retesting needs a person's approval.",
+      "never_observed": false,
+      "report_freshness": "stale",
+      "slots_since_observed": null,
+      "subscription": "sub-4"
+    }
+  ]
+}
