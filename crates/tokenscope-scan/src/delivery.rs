@@ -515,9 +515,42 @@ pub struct SubscriptionFreshness {
     pub never_observed: bool,
 }
 
+/// What is authenticated and what is not, stated in monitoring outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SourceProvenance {
+    /// The chain observations behind subscriptions and events.
+    pub observation_source: &'static str,
+    /// Delivery from this sender to a receiver.
+    pub delivery: &'static str,
+    /// The local monitor state these outputs are read from.
+    pub state_file: &'static str,
+}
+
+/// The provenance of every monitoring output.
+pub const SOURCE_PROVENANCE: SourceProvenance = SourceProvenance {
+    observation_source: "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+    delivery: "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+    state_file: "local file, not signed",
+};
+
+/// Freshness of every subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FreshnessReport {
+    /// [`FRESHNESS_SCHEMA`].
+    pub schema: &'static str,
+    /// The caller-supplied finalized slot, if any.
+    pub latest_finalized_slot: Option<u64>,
+    /// One row per subscription.
+    pub subscriptions: Vec<SubscriptionFreshness>,
+    /// What is and is not authenticated.
+    pub provenance: SourceProvenance,
+    /// How to read the rows.
+    pub note: &'static str,
+}
+
 /// Freshness of every subscription at a caller-supplied finalized slot. Reads no clock.
-pub fn freshness_report(monitor: &Monitor, latest_finalized_slot: Option<u64>) -> Value {
-    let rows: Vec<SubscriptionFreshness> = monitor
+pub fn freshness(monitor: &Monitor, latest_finalized_slot: Option<u64>) -> FreshnessReport {
+    let subscriptions = monitor
         .subscriptions()
         .iter()
         .map(|s| {
@@ -536,12 +569,65 @@ pub fn freshness_report(monitor: &Monitor, latest_finalized_slot: Option<u64>) -
             }
         })
         .collect();
-    serde_json::json!({
-        "schema": FRESHNESS_SCHEMA,
-        "latest_finalized_slot": latest_finalized_slot,
-        "subscriptions": rows,
-        "note": "Current means no tracked change was seen, not that behavior is unchanged. An unobserved subscription is unknown, never current.",
-    })
+    FreshnessReport {
+        schema: FRESHNESS_SCHEMA,
+        latest_finalized_slot,
+        subscriptions,
+        provenance: SOURCE_PROVENANCE,
+        note: "Current means no tracked change was seen, not that behavior is unchanged. An unobserved subscription is unknown, never current.",
+    }
+}
+
+/// [`freshness`] as a JSON value.
+pub fn freshness_report(monitor: &Monitor, latest_finalized_slot: Option<u64>) -> Value {
+    serde_json::to_value(freshness(monitor, latest_finalized_slot)).unwrap_or_default()
+}
+
+impl FreshnessReport {
+    /// Plain text.
+    pub fn render(&self) -> String {
+        let mut o = String::from("# Monitor freshness\n\n");
+        for s in &self.subscriptions {
+            let seen = match (s.last_observed_slot, s.slots_since_observed) {
+                (None, _) => "never observed".to_owned(),
+                (Some(slot), None) => format!("last observed at slot {slot}"),
+                (Some(slot), Some(age)) => format!("last observed at slot {slot}, {age} slots ago"),
+            };
+            o.push_str(&crate::visible(&format!(
+                "- {} {}: {:?}, {seen}. {}",
+                s.subscription, s.address, s.report_freshness, s.meaning
+            )));
+            o.push('\n');
+        }
+        if self.subscriptions.is_empty() {
+            o.push_str("- no subscriptions\n");
+        }
+        o.push_str(&format!(
+            "\nObservation source: {}\nDelivery: {}\nState: {}\n{}\n",
+            self.provenance.observation_source,
+            self.provenance.delivery,
+            self.provenance.state_file,
+            self.note
+        ));
+        o
+    }
+}
+
+/// Schema of a delivery outcome document.
+pub const DELIVERY_OUTCOME_SCHEMA: &str = "tokenscope-scan.delivery-outcome.v1";
+
+impl DeliveryOutcome {
+    /// `{schema, outcome, provenance}`, pretty-printed with a trailing newline.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": DELIVERY_OUTCOME_SCHEMA,
+            "outcome": self,
+            "provenance": SOURCE_PROVENANCE,
+        }))
+        .unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
 }
 
 // ---- human-approved retest requests ----
@@ -610,6 +696,45 @@ impl Default for RetestLedger {
 }
 
 impl RetestLedger {
+    /// Parse a saved ledger.
+    pub fn from_json(bytes: &[u8]) -> Result<Self, String> {
+        let ledger: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if ledger.schema != RETEST_SCHEMA {
+            return Err("unsupported retest ledger schema".into());
+        }
+        Ok(ledger)
+    }
+
+    /// The ledger as pretty JSON with a trailing newline; its `schema` field names it.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(self).unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
+
+    /// Plain text.
+    pub fn render(&self) -> String {
+        let mut o = String::from("# Retest requests\n\n");
+        for r in &self.requests {
+            let state = match r.state {
+                RetestState::Pending => "pending a person's decision",
+                RetestState::ApprovedNotRun => "approved, not run by Scan",
+                RetestState::Declined => "declined",
+            };
+            let by = r
+                .decided_by
+                .as_deref()
+                .map(|p| format!(" by {p}"))
+                .unwrap_or_default();
+            o.push_str(&crate::visible(&format!("- {}: {state}{by}", r.request_id)));
+            o.push('\n');
+        }
+        if self.requests.is_empty() {
+            o.push_str("- none\n");
+        }
+        o
+    }
+
     /// Record a pending request for an event. Idempotent per event.
     pub fn request(&mut self, event: &MonitorEvent) -> Result<&RetestRequest, RetestError> {
         if event.report_freshness == ReportFreshness::Current {

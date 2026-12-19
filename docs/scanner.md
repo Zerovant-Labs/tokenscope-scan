@@ -746,3 +746,15 @@ cursors and `Monitor::deliver` are unchanged; delivery to a receiver is added on
 Sample envelope: `fixtures/monitoring/event-envelope.json`; synthetic state and secret:
 `fixtures/monitoring/state.json`, `synthetic-secret.txt`.
 
+## Product entry points
+
+`tokenscope_scan::product` takes saved inputs and returns `ProductOutput {schema, json, text}`, so
+a CLI, TUI or report need not duplicate parsing or rules: `pilot_report`, `lifecycle_history`,
+`lifecycle_compare` (`tokenscope-scan.assessment-comparison.v1`), `verify_signed`
+(`tokenscope-scan.verification.v1`), `compat_report`, `monitor_freshness` and `retest_ledger`.
+Refusals (input not marked synthetic) and unreadable input are errors, never empty results; a
+rejected or unsigned document is a `verify_signed` result. Freshness and delivery-outcome
+documents (`tokenscope-scan.delivery-outcome.v1`) carry `provenance`: the chain observation is an
+unauthenticated RPC observation, delivery authenticates only the sender to the receiver, and the
+state file is unsigned.
+
