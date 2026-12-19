@@ -138,6 +138,7 @@ fn deliver(rest: &[String]) -> ExitCode {
                 .unwrap_or(200),
         ),
         timeout: Duration::from_secs(5),
+        allow_non_loopback: false,
     };
     let outcome = match durable::deliver_durable(&path, &ledger, &consumer, config, 3) {
         Ok(o) => o,

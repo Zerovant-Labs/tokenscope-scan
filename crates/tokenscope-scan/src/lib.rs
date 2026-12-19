@@ -2630,7 +2630,17 @@ impl Monitor {
                 "state file exceeds the size limit",
             ));
         }
-        let mut state: Self = serde_json::from_slice(&bytes)?;
+        Self::from_slice(&bytes)
+    }
+
+    /// Parse and check a state held in memory, with the same refusals as [`Self::load`].
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, MonitorError> {
+        if bytes.len() as u64 > MAX_STATE_BYTES {
+            return Err(MonitorError::Inconsistent(
+                "state file exceeds the size limit",
+            ));
+        }
+        let mut state: Self = serde_json::from_slice(bytes)?;
         if state.version != MONITOR_VERSION {
             return Err(MonitorError::UnsupportedVersion);
         }
@@ -2932,6 +2942,13 @@ impl Monitor {
             return Err(MonitorError::InvalidConsumer);
         }
         Ok(())
+    }
+
+    /// Every consumer and the highest sequence it has been handed, in name order.
+    pub fn consumers(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.delivered
+            .iter()
+            .map(|(name, cursor)| (name.as_str(), *cursor))
     }
 
     /// The highest sequence handed to `consumer`, or `None` for an unknown consumer.

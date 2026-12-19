@@ -259,7 +259,8 @@ impl ReceiverState {
 /// Delivery settings for one loopback receiver.
 #[derive(Debug, Clone)]
 pub struct HttpSinkConfig {
-    /// `http://127.0.0.1:PORT/path` (or `localhost`, `[::1]`). Anything else is refused.
+    /// `http://127.0.0.1:PORT/path` (or `localhost`, `[::1]`). Anything else is refused unless
+    /// `allow_non_loopback` is set.
     pub url: String,
     /// Shared secret.
     pub secret: Vec<u8>,
@@ -269,6 +270,9 @@ pub struct HttpSinkConfig {
     pub backoff: Duration,
     /// Connect, write and read timeout.
     pub timeout: Duration,
+    /// Allow an `http` URL whose host is not loopback. Off by default. The body is signed but not
+    /// encrypted, and TLS is not supported, so this sends event contents in the clear.
+    pub allow_non_loopback: bool,
 }
 
 /// Why an event was not delivered.
@@ -328,7 +332,17 @@ struct Target {
     path: String,
 }
 
-fn parse_loopback(url: &str) -> Option<Target> {
+/// Whether `url` is an `http` URL that resolves only to loopback addresses: `Some(true)`; one
+/// that resolves somewhere else: `Some(false)`; one that is not a usable `http` URL: `None`.
+pub fn receiver_is_loopback(url: &str) -> Option<bool> {
+    match (parse_target(url, true), parse_target(url, false)) {
+        (None, _) => None,
+        (Some(_), Some(_)) => Some(true),
+        (Some(_), None) => Some(false),
+    }
+}
+
+fn parse_target(url: &str, allow_non_loopback: bool) -> Option<Target> {
     let rest = url.strip_prefix("http://")?;
     let (authority, path) = rest.split_once('/').map_or((rest, "/"), |(a, p)| (a, p));
     let path = if path == "/" {
@@ -338,7 +352,7 @@ fn parse_loopback(url: &str) -> Option<Target> {
     };
     let addr = authority.to_socket_addrs().ok()?.collect::<Vec<_>>();
     // Every resolved address must be loopback: no name can send an event off this machine.
-    if addr.is_empty() || !addr.iter().all(|a| a.ip().is_loopback()) {
+    if addr.is_empty() || (!allow_non_loopback && !addr.iter().all(|a| a.ip().is_loopback())) {
         return None;
     }
     Some(Target {
@@ -416,7 +430,7 @@ impl EventSink for HttpSink {
         self.failure = None;
         self.last_status = None;
         self.last_attempts = 0;
-        let Some(target) = parse_loopback(&self.config.url) else {
+        let Some(target) = parse_target(&self.config.url, self.config.allow_non_loopback) else {
             self.failure = Some(DeliveryFailure::NotLoopback);
             return Err(SinkRefused);
         };

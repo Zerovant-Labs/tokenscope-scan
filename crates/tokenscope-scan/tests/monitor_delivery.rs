@@ -73,6 +73,7 @@ fn config(url: &str) -> HttpSinkConfig {
         max_attempts: 2,
         backoff: Duration::ZERO,
         timeout: Duration::from_secs(5),
+        allow_non_loopback: false,
     }
 }
 

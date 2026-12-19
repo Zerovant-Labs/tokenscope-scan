@@ -859,3 +859,51 @@ fixture: it starts `tokenscope-scan-receiver` on a port the operating system pic
 `port: N` and `url: ...` first, delivers, prints the outcome and the delivery state, and stops
 only the receiver it started. The exit status is the delivery's (0 complete, 6 stopped, 2 setup
 error). Set `TOKENSCOPE_SCAN_BIN_DIR` to use built binaries from another directory.
+
+### Product operations
+
+Each function takes explicit paths and an explicit source or secret file, reads no clock and
+opens no connection the caller did not configure. Each returns `ProductOutput {schema, json,
+text}`; failures are `ProductError::Input` (unreadable or malformed input, a missing state file)
+or `ProductError::Refused` (a rule said no). State files are written one process at a time.
+
+| Function | Schema | What it does |
+|---|---|---|
+| `send(&SendRequest)` | `tokenscope-scan.send-result.v1` | Deliver the consumer's pending events to a receiver with the durable sender; outcome, delivery state and provenance. A stopped run is a result. Refuses a non-loopback receiver unless `allow_non_loopback`, and any non-`http` URL (there is no TLS, so a remote receiver gets signed but unencrypted contents). The secret comes from a file and is never printed. |
+| `subscribe(state, report_json, config_accounts, &source)` | `tokenscope-scan.subscription-change.v1` | Watch the program a saved report describes; creates the state if absent. Returns the first event when the report is already out of date. |
+| `poll(state, subscription, &source)` | `tokenscope-scan.poll-result.v1` | Read once, record and save what is new. `learned: false` is a result. |
+| `subscriptions(state)` | `tokenscope-scan.subscriptions.v1` | List the watched programs with freshness and event counts. |
+| `unsubscribe(state, id)` | `tokenscope-scan.subscription-change.v1` | Stop watching; past events stay. |
+| `prune(state)` | `tokenscope-scan.prune-result.v1` | Drop events every consumer has received; nothing without consumers. |
+| `delivery_status(state, ledger)` | `tokenscope-scan.delivery-status.v1` | Subscriptions with freshness, each consumer's cursor and pending count, and the delivery state when the ledger exists. |
+| `sign_report(report_json, key_id, seed_file, signed_at)` | `tokenscope-scan.signed-report.v1` | Sign a saved report with a development key. The seed file must start with `SYNTHETIC` and the key id with `synthetic-`; anything else is refused. |
+| `generate_dev_key(seed_file, key_id)` | `tokenscope-scan.dev-key.v1` | Create a synthetic key: an owner-only seed file (never overwritten, never printed) and the `signers_entry` to put in a signers file marked `"synthetic": true`. |
+| `monitor_freshness_bytes(state_json, slot)`, `delivery_state_bytes(ledger_json)` | as the file variants | The read-only views on bytes already held. |
+
+`subscribe` and `poll` read only the `AccountSource` passed in. A test passes a mock; a caller with
+a configured endpoint passes `rpc::HttpRpc::with_endpoint(cluster, url)`.
+
+```rust
+use std::path::Path;
+use tokenscope_scan::product::{self, SendRequest};
+
+// Sign a saved report with a development key, then send the monitor's events to a local receiver.
+product::generate_dev_key(Path::new("dev.seed"), "synthetic-dev-1")?;
+let signed = product::sign_report(&std::fs::read("report.json")?, "synthetic-dev-1", Path::new("dev.seed"), 1_700_000_000)?;
+let request = SendRequest::new(
+    Path::new("monitor.json"), Path::new("monitor.json.web.delivery.json"), "web",
+    "http://127.0.0.1:8787/v1/monitor/deliveries", Path::new("secret"),
+);
+let sent = product::send(&request)?;          // schema tokenscope-scan.send-result.v1
+println!("{}", sent.text);
+
+// Watch a program through a source you configured, then read the change.
+let rpc = tokenscope_scan::rpc::HttpRpc::with_endpoint(tokenscope_scan::id::Cluster::Devnet, "http://127.0.0.1:8899");
+product::subscribe(Path::new("monitor.json"), &std::fs::read("scan.json")?, &[], &rpc)?;
+let changed = product::poll(Path::new("monitor.json"), "sub-1", &rpc)?;
+let status = product::delivery_status(Path::new("monitor.json"), None)?;
+```
+
+`tests/product_ops.rs` runs each of these on synthetic data with a mock chain and a loopback
+receiver. Not possible here: sending to an `https` receiver (Scan has no TLS), and signing with a
+production identity (refused by design).
