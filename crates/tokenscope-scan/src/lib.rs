@@ -10,7 +10,9 @@ pub mod autoscan;
 pub mod classify;
 pub mod id;
 pub mod idl;
+pub mod lifecycle;
 pub mod pilot;
+pub mod provenance;
 pub mod rpc;
 
 use serde::{Deserialize, Serialize};

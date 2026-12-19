@@ -1,0 +1,121 @@
+{
+  "payload": {
+    "authentication": {
+      "reason": "the document carries no signature",
+      "state": "unauthenticated"
+    },
+    "rendered": "# Pilot assessment report (pilot-v1)\n\n## 1. Scope and pinned digest\n\n- Program: 11111111111111111111111111111112\n- Pinned bytecode digest: a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6\n- Observed bytecode digest: a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6\n- Saved scan is of the scoped address: yes\n- Saved scan report SHA-256: e019f413cccd1d37d20ae3589332b5623ca0e6a04213f1824e0e2b7502cf434f\n- Extensions in scope: ConfidentialTransferMint, FutureExtension, TransferFeeConfig, TransferHook\n- Properties in scope: digest-match, fee-accounting, no-loss-of-funds, upgrade-authority-reported\n\n## 2. Assessed and not assessed\n\n- [assessed] program pinned digest (case: program-profile-digest): the observed bytecode digest equals the pinned digest\n- [UNASSESSED] extension ConfidentialTransferMint (case: none): Scan has no case for confidential-transfer extensions. Their amounts are not covered: Framework treats a confidential amount as unobservable\n- [UNASSESSED] extension FutureExtension (case: none): Scan has no case for this extension. Framework's inventory is the authority on what it supports, and Scan does not run those checks\n- [assessed] extension TransferFeeConfig (case: autoscan-fee-comparison): 2 of 2 fee replay(s) compared an amount. Fee comparison only, not assurance of the extension as a whole\n- [UNASSESSED] extension TransferHook (case: none): Scan has no case for this extension. Framework's inventory is the authority on what it supports, and Scan does not run those checks\n- [assessed] property digest-match (case: program-profile-digest): observed bytecode digest equals the pinned digest\n- [assessed] property fee-accounting (case: autoscan-fee-comparison): 2 of 2 fee replay(s) compared an amount. Fee comparison only, not assurance of the extension as a whole\n- [UNASSESSED] property no-loss-of-funds (case: none): Scan has no case for this property. It needs a Framework campaign, which this profile does not run\n- [assessed] property upgrade-authority-reported (case: program-profile-upgrade): not upgradeable: no upgrade authority\n\n## 3. Findings\n\n- T22-FEE-MISMATCH [warning] record: Recorded amount equals the gross amount Under a 2% transfer fee the synthetic record instruction stored the amount sent, not the amount received. (evidence: scan report e019f413cccd1d37d20ae3589332b5623ca0e6a04213f1824e0e2b7502cf434f at /autoscan/findings/0)\n\n## 4. Limits\n\nSource: tokenscope-framework docs/pilot-claims.md. That document governs.\n- This report states only that a named item was assessed, was inconclusive, or was not assessed, on the saved scan identified above. It states no safety score, no \"no bugs found\", and no coverage of the program.\n- No coverage percentage is stated for this program.\n- Held, violated, inapplicable, missing, unknown, untested, unsupported and inconclusive are kept apart. An unassessed item is not a pass.\n- The automatic checks compare transfer-fee accounting on the instruction paths they could reach. They are not an assurance of any other extension or property.\n- Confidential-transfer extensions are not supported for behavior. Amounts that may use confidential transfers are not covered.\n- A digest match shows the same bytecode was observed. It shows nothing about behavior on any runtime or host that was not run.\n- Framework's detectors were validated on owned synthetic programs only. This supports no claim of sensitivity or accuracy on this program.\n- No certification and no discovery guarantee for unknown vulnerabilities is given.\n\n## 5. Retest status\n\n- The bytecode digest differs from the earlier assessment's. Earlier results are stale. A retest needs a person's approval.\n",
+    "report": {
+      "findings": [
+        {
+          "evidence": "/autoscan/findings/0",
+          "instruction": "record",
+          "message": "Under a 2% transfer fee the synthetic record instruction stored the amount sent, not the amount received.",
+          "rule_id": "T22-FEE-MISMATCH",
+          "severity": "warning",
+          "title": "Recorded amount equals the gross amount"
+        }
+      ],
+      "items": [
+        {
+          "case": "program-profile-digest",
+          "detail": "the observed bytecode digest equals the pinned digest",
+          "disposition": "assessed",
+          "kind": "program",
+          "name": "pinned digest"
+        },
+        {
+          "case": "none",
+          "detail": "Scan has no case for confidential-transfer extensions. Their amounts are not covered: Framework treats a confidential amount as unobservable",
+          "disposition": "unassessed",
+          "kind": "extension",
+          "name": "ConfidentialTransferMint"
+        },
+        {
+          "case": "none",
+          "detail": "Scan has no case for this extension. Framework's inventory is the authority on what it supports, and Scan does not run those checks",
+          "disposition": "unassessed",
+          "kind": "extension",
+          "name": "FutureExtension"
+        },
+        {
+          "case": "autoscan-fee-comparison",
+          "detail": "2 of 2 fee replay(s) compared an amount. Fee comparison only, not assurance of the extension as a whole",
+          "disposition": "assessed",
+          "kind": "extension",
+          "name": "TransferFeeConfig"
+        },
+        {
+          "case": "none",
+          "detail": "Scan has no case for this extension. Framework's inventory is the authority on what it supports, and Scan does not run those checks",
+          "disposition": "unassessed",
+          "kind": "extension",
+          "name": "TransferHook"
+        },
+        {
+          "case": "program-profile-digest",
+          "detail": "observed bytecode digest equals the pinned digest",
+          "disposition": "assessed",
+          "kind": "property",
+          "name": "digest-match"
+        },
+        {
+          "case": "autoscan-fee-comparison",
+          "detail": "2 of 2 fee replay(s) compared an amount. Fee comparison only, not assurance of the extension as a whole",
+          "disposition": "assessed",
+          "kind": "property",
+          "name": "fee-accounting"
+        },
+        {
+          "case": "none",
+          "detail": "Scan has no case for this property. It needs a Framework campaign, which this profile does not run",
+          "disposition": "unassessed",
+          "kind": "property",
+          "name": "no-loss-of-funds"
+        },
+        {
+          "case": "program-profile-upgrade",
+          "detail": "not upgradeable: no upgrade authority",
+          "disposition": "assessed",
+          "kind": "property",
+          "name": "upgrade-authority-reported"
+        }
+      ],
+      "observed_program_sha256": "a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6",
+      "profile": "pilot-v1",
+      "retest": "digest_changed",
+      "scan_matches_scope": true,
+      "scan_report_sha256": "e019f413cccd1d37d20ae3589332b5623ca0e6a04213f1824e0e2b7502cf434f",
+      "scope": {
+        "prior_program_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "program_id": "11111111111111111111111111111112",
+        "program_sha256": "a5ff718e6abb18ee486cc1282b7aa4703f50c87ff4a495489d8d62c8eb3f69a6",
+        "properties": [
+          "fee-accounting",
+          "digest-match",
+          "upgrade-authority-reported",
+          "no-loss-of-funds"
+        ],
+        "token_extensions": [
+          "TransferFeeConfig",
+          "ConfidentialTransferMint",
+          "TransferHook",
+          "FutureExtension"
+        ]
+      }
+    },
+    "schema": "tokenscope-scan.pilot-report.v1"
+  },
+  "provenance": {
+    "algorithm": "ed25519",
+    "key_id": "synthetic-publisher-2026a",
+    "payload_schema": "tokenscope-scan.pilot-report.v1",
+    "payload_sha256": "644a264260a2d02654a21cf9490901c3b13734943197bcb6d0285e20b99bf3fa",
+    "producer": "tokenscope-scan",
+    "producer_version": "0.1.0",
+    "signed_at": 1500,
+    "version": 1
+  },
+  "schema": "tokenscope-scan.signed-report.v1",
+  "signature": "ae76e1c86afcc864100e6fbe9f18471fa3671710480af7c6c6e621c29caf851c7debceaad90d47d025aef99de8b6f7e0ef7669416c92804900fac49a799a4c08"
+}

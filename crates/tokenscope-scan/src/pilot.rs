@@ -582,6 +582,7 @@ pub const PILOT_JSON_SCHEMA: &str = "tokenscope-scan.pilot-report.v1";
 #[derive(Serialize)]
 struct PilotDocument<'a> {
     schema: &'static str,
+    authentication: crate::provenance::Authentication,
     report: &'a PilotReport,
     rendered: String,
 }
@@ -592,6 +593,7 @@ impl PilotReport {
     pub fn to_json(&self) -> Vec<u8> {
         let mut bytes = serde_json::to_vec_pretty(&PilotDocument {
             schema: PILOT_JSON_SCHEMA,
+            authentication: crate::provenance::Authentication::unsigned(),
             report: self,
             rendered: self.render(),
         })
