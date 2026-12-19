@@ -1,0 +1,107 @@
+{
+  "synthetic": true,
+  "observations": [
+    {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "observed_slot": 100,
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 90
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "SyntheticAuthorityA11111111111111111111111"
+      },
+      "configuration_scope": "synthetic-config",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "observed_slot": 200,
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 90
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "SyntheticAuthorityB11111111111111111111111"
+      },
+      "configuration_scope": "synthetic-config",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "observed_slot": 300,
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 290
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "SyntheticAuthorityB11111111111111111111111"
+      },
+      "configuration_scope": "synthetic-config",
+      "configuration_sha256": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "observed_slot": 400,
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 290
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "upgrade_authority": {
+        "state": "absent"
+      },
+      "configuration_scope": "synthetic-config",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    }
+  ]
+}

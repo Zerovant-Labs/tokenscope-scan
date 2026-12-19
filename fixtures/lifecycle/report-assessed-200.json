@@ -1,0 +1,80 @@
+{
+  "schema": "tokenscope-scan.lifecycle-report.v1",
+  "authentication": {
+    "state": "unauthenticated",
+    "reason": "the document carries no signature"
+  },
+  "report": {
+    "address": "11111111111111111111111111111112",
+    "cluster": "devnet",
+    "configuration_scope": "synthetic-config",
+    "latest_slot": 400,
+    "steps": [
+      {
+        "from_slot": 100,
+        "to_slot": 200,
+        "events": [
+          {
+            "kind": "authority_changed",
+            "change": "transferred",
+            "from": "SyntheticAuthorityA11111111111111111111111",
+            "to": "SyntheticAuthorityB11111111111111111111111"
+          }
+        ],
+        "indeterminate": []
+      },
+      {
+        "from_slot": 200,
+        "to_slot": 300,
+        "events": [
+          {
+            "kind": "digest_changed",
+            "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "indeterminate": [
+          "configuration_sha256"
+        ]
+      },
+      {
+        "from_slot": 300,
+        "to_slot": 400,
+        "events": [
+          {
+            "kind": "authority_changed",
+            "change": "renounced",
+            "from": "SyntheticAuthorityB11111111111111111111111",
+            "to": null
+          }
+        ],
+        "indeterminate": [
+          "configuration_sha256"
+        ]
+      }
+    ],
+    "assessment": {
+      "assessed_slot": 200,
+      "freshness": "stale",
+      "slots_since_assessed": 200,
+      "invalidating": [
+        {
+          "kind": "digest_changed",
+          "from": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        {
+          "kind": "authority_changed",
+          "change": "renounced",
+          "from": "SyntheticAuthorityB11111111111111111111111",
+          "to": null
+        }
+      ],
+      "indeterminate": [
+        "configuration_sha256"
+      ],
+      "next": "A tracked change followed the assessed observation. The assessment is stale; a retest needs a person's approval."
+    }
+  },
+  "rendered": "# Program lifecycle report\n\n## 1. Target\n\n- Program: 11111111111111111111111111111112 on devnet\n- Configuration scope: synthetic-config\n- Latest observed slot: 400\n\n## 2. Changes by step\n\n- Slots 100 to 200:\n  - upgrade authority transferred (SyntheticAuthorityA11111111111111111111111 to SyntheticAuthorityB11111111111111111111111)\n- Slots 200 to 300:\n  - program digest changed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  - UNKNOWN: configuration could not be compared\n- Slots 300 to 400:\n  - upgrade authority renounced: no longer upgradeable (SyntheticAuthorityB11111111111111111111111 to none)\n  - UNKNOWN: configuration could not be compared\n\n## 3. Assessment standing\n\n- Assessed at slot 200, 200 slots before the latest observation: STALE\n  - invalidated by: program digest changed aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n  - invalidated by: upgrade authority renounced: no longer upgradeable (SyntheticAuthorityB11111111111111111111111 to none)\n  - UNKNOWN: configuration\n- A tracked change followed the assessed observation. The assessment is stale; a retest needs a person's approval.\n\n## 4. Limits\n\n- Only the tracked fields are compared. A program can change behavior through accounts this history does not watch.\n- A digest or authority match is not a behavior match. No score and no coverage percentage is stated.\n- Ages are in slots from saved observations. No clock was read.\n- The input history is unsigned unless it came in a verified signed report.\n"
+}

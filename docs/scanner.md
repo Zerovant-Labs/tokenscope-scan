@@ -621,3 +621,58 @@ runs the profile on local files, with no network. It refuses any saved scan whos
 `findings` (`rule_id`, `severity`, `instruction`, `title`, `message`, `evidence`) and `retest`
 (`no_prior_assessment`, `digest_unchanged`, `digest_changed`, `unknown`).
 
+## Program lifecycle analysis
+
+`tokenscope-scan-lifecycle history --history FILE [--assessed-slot N] [--format json|text]`
+analyzes a saved, synthetic-only upgrade history (`{"synthetic": true, "observations": [...]}`,
+the existing `ProgramObservation` records in increasing slot order). Per consecutive pair it
+reports `digest_changed`, `authority_changed` (`transferred`, `renounced`, `granted`),
+`configuration_changed`, `loader_changed` and `redeployed` (a new deployment slot with no digest
+change), and lists fields it could not compare as `indeterminate`, never as unchanged. With
+`--assessed-slot` it reports whether an assessment made on that observation is `current`,
+`unknown` or `stale`, the changes that invalidate it and the age in slots. A stale assessment
+stays stale if a later observation shows the earlier values again. No clock is read.
+`tokenscope-scan-lifecycle compare --earlier FILE --later FILE` compares two
+`tokenscope-scan.pilot-report.v1` documents of one program: digest changed, unchanged or unknown,
+items whose disposition or presence moved, findings added and removed. Movement is not read as
+improvement. Exit 3 refuses a history not marked synthetic or two reports of different programs.
+Document schema: `tokenscope-scan.lifecycle-report.v1`. Fixtures: `fixtures/lifecycle`.
+
+## Report authenticity
+
+`tokenscope-scan.signed-report.v1` wraps any saved report document, leaving it unchanged inside:
+
+```json
+{"schema": "tokenscope-scan.signed-report.v1",
+ "payload": { "...the original report document...": null },
+ "provenance": {"version": 1, "producer": "tokenscope-scan", "producer_version": "0.1.0",
+                "payload_schema": "tokenscope-scan.pilot-report.v1",
+                "payload_sha256": "hex of SHA-256 over the canonical payload",
+                "algorithm": "ed25519", "key_id": "synthetic-publisher-2026a", "signed_at": 1500},
+ "signature": "128 hex characters"}
+```
+
+The signature is Ed25519 (`ring`, already a dependency) over the canonical JSON of the envelope
+without `signature`: object keys sorted, no whitespace, UTF-8, integers only (a document with a
+non-integer number cannot be signed). Keys, public keys and signatures are lowercase hex.
+Key ids resolve through a signers file (`tokenscope-scan.signers.v1`: `key_id`, `signer`,
+`public_key`, `not_before`, `not_after`, `revoked_at`). Rotation is a new key starting where the
+old one ends. A revoked key rejects every report it signed whatever the dates, because a signer
+can claim any time. A report signed by a rotated-out key still verifies for its own period.
+Verification takes `now` and never reads a clock; `signed_at` after `now` is rejected.
+
+Every report document carries `authentication`: `unauthenticated` (nothing signed),
+`authenticated` (`key_id`, `signer`, `signed_at`) or `rejected` with a reason: `malformed_envelope`,
+`unsupported_version`, `unsupported_algorithm`, `unknown_key`, `revoked_key`, `outside_key_period`,
+`payload_digest_mismatch`, `bad_signature`. The pilot report v1 and lifecycle documents add an
+`authentication` field (always `unauthenticated` when unsigned); readers that ignore unknown
+fields are unaffected and `SavedPilotReport` reads documents with or without it. A valid
+signature shows only that the holder of a listed key signed these bytes, not that the key belongs
+to a real publisher and not that the report is right.
+
+`tokenscope-scan-evidence sign|verify|public-key`: `verify` exits 0 authenticated, 4
+unauthenticated, 5 rejected, 2 usage. Seed files must start with a `SYNTHETIC` line and signers
+files must set `"synthetic": true`; anything else is refused. Fixtures with synthetic identities
+only: `fixtures/provenance`. The existing release-signature checks (`verify_signed_release_evidence`,
+`PublisherTrust`) are untouched.
+
