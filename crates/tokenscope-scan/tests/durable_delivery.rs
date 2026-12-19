@@ -396,6 +396,15 @@ fn the_product_entry_point_renders_the_state_with_its_provenance() {
 
 /// A receiver that answers every request with `status` and counts them.
 fn fixed_status_server(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<u32>) {
+    fixed_server(status, body, false)
+}
+
+/// As [`fixed_status_server`]; `chunked` sends the body with chunked transfer encoding.
+fn fixed_server(
+    status: u16,
+    body: &'static str,
+    chunked: bool,
+) -> (String, std::thread::JoinHandle<u32>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -410,11 +419,21 @@ fn fixed_status_server(status: u16, body: &'static str) -> (String, std::thread:
                         .unwrap();
                     let mut buffer = [0u8; 65536];
                     let _ = stream.read(&mut buffer);
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    if chunked {
+                        let (a, b) = body.split_at(body.len() / 2);
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{a}\r\n{:X};ext=1\r\n{b}\r\n0\r\n\r\n",
+                            a.len(),
+                            b.len()
+                        );
+                    } else {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
                     count += 1;
                     idle = 0;
                 }
@@ -456,4 +475,42 @@ fn the_webservers_refusals_are_not_retried() {
         assert_eq!(sink.last_attempts, 1, "{status} is not retried");
         assert_eq!(served.join().unwrap(), 1);
     }
+}
+
+#[test]
+fn a_chunked_acknowledgement_is_read_and_a_truncated_one_is_retried() {
+    let state: Value = serde_json::from_str(STATE).unwrap();
+    let event = serde_json::from_value(state["events"][0].clone()).unwrap();
+    let config = |url: String| HttpSinkConfig {
+        url,
+        secret: SECRET_FILE.trim().as_bytes().to_vec(),
+        max_attempts: 2,
+        backoff: Duration::ZERO,
+        timeout: Duration::from_secs(2),
+    };
+    let (url, served) = fixed_server(200, r#"{"status":"accepted","last_sequence":1}"#, true);
+    let mut sink = HttpSink::new(config(url));
+    assert!(sink.deliver(&event).is_ok());
+    assert_eq!(sink.last_status.as_deref(), Some("accepted"));
+    assert_eq!(sink.last_attempts, 1);
+    assert_eq!(served.join().unwrap(), 1);
+
+    // A body that ends before its last chunk is not an acknowledgement.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/x", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 65536];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n29\r\n{\"status\":\"acc",
+            );
+        }
+    });
+    let mut sink = HttpSink::new(config(url));
+    assert!(sink.deliver(&event).is_err());
+    assert_eq!(sink.failure, Some(DeliveryFailure::Unavailable));
+    assert_eq!(sink.last_attempts, 2);
+    server.join().unwrap();
 }

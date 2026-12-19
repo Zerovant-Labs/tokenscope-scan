@@ -367,15 +367,48 @@ fn post(target: &Target, config: &HttpSinkConfig, body: &[u8], id: &str) -> Opti
         .read_to_end(&mut raw)
         .ok()?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let status: u16 = std::str::from_utf8(&raw[..split])
-        .ok()?
+    let head = std::str::from_utf8(&raw[..split]).ok()?;
+    let status: u16 = head
         .lines()
         .next()?
         .split_whitespace()
         .nth(1)?
         .parse()
         .ok()?;
-    Some((status, raw[split + 4..].to_vec()))
+    let chunked = head.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    let body = &raw[split + 4..];
+    if chunked {
+        return Some((status, decode_chunked(body)?));
+    }
+    Some((status, body.to_vec()))
+}
+
+/// Decode a `Transfer-Encoding: chunked` body. `None` when it is truncated or malformed, so the
+/// caller treats the acknowledgement as unusable and retries rather than guessing.
+fn decode_chunked(mut rest: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let end = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(&rest[..end]).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        rest = &rest[end + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if rest.len() < size + 2
+            || &rest[size..size + 2] != b"\r\n"
+            || out.len() + size > MAX_BODY_BYTES
+        {
+            return None;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
 }
 
 impl EventSink for HttpSink {

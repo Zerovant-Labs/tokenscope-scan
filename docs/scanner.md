@@ -752,7 +752,9 @@ answer is the acknowledgement `{status, last_sequence, reason?}`. Web's refusals
 follows: 401 (signature), 400 (malformed or mismatched), 404 (no such subscription registered
 for this id) and 429 (too many refused deliveries) stop the run as `rejected` and are not retried;
 409 is a `conflict`; 202 is a `gap` and rewinds to the receiver's last sequence; 503 (the receiver
-has no secret configured) and connection failures are retried, then `unavailable`.
+has no secret configured), connection failures and an acknowledgement that is truncated or
+malformed are retried, then `unavailable`. Acknowledgement bodies may use `Content-Length` or
+chunked transfer encoding.
 Register the subscription id (`sub-1` in the synthetic fixture) in Web for an engagement before
 delivering; an unregistered id is answered 404.
 
