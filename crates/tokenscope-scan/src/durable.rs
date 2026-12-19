@@ -391,6 +391,8 @@ pub fn deliver_durable(
 ) -> Result<DeliveryOutcome, DurableError> {
     let _lock = DeliveryLock::acquire(ledger_path)?;
     let mut monitor = Monitor::load(monitor_path)?;
+    // An invalid consumer name must not leave a ledger behind.
+    monitor.next_pending(consumer)?;
     let mut ledger = match DeliveryLedger::load(ledger_path)? {
         Some(l) if l.consumer != consumer || l.receiver != config.url => {
             return Err(DurableError::Mismatch(format!(

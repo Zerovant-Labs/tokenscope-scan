@@ -35,12 +35,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 /// Seed file: first line `SYNTHETIC`, second line 64 lowercase hex characters.
 fn read_seed(path: &str) -> Result<String, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut lines = text.lines();
-    if lines.next() != Some("SYNTHETIC") {
-        return Err("refused: the seed file is not marked SYNTHETIC".into());
-    }
-    Ok(lines.next().unwrap_or_default().trim().to_owned())
+    provenance::read_synthetic_seed(std::path::Path::new(path))
 }
 
 fn read_json(path: &str) -> Result<Value, String> {

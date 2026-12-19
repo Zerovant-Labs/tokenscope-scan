@@ -719,8 +719,16 @@ cursors and `Monitor::deliver` are unchanged; delivery to a receiver is added on
  "authentication": {"sender": "...", "observation_source": "unauthenticated: ..."}}
 ```
 
-* **Transport.** HTTP POST to a loopback URL only (`127.0.0.1`, `localhost` or `[::1]`; every
-  resolved address must be loopback, `https` and remote hosts are refused before connecting).
+* **Transport.** HTTP POST. Plaintext `http` goes only to a loopback host (`127.0.0.1`, `localhost`
+  or `[::1]`; every resolved address must be loopback), for local development. Any other receiver
+  must use `https` and be allowed explicitly (`allow_non_loopback`, `--allow-remote`): the
+  certificate and the hostname are always validated, against the web PKI roots plus an optional
+  extra CA file given explicitly (`ca_file`, `--ca-file`, `TOKENSCOPE_SCAN_MONITOR_CA_FILE`) for a
+  private receiver. There is no way to turn validation off, and `allow_non_loopback` never permits
+  plaintext to a remote host: such a URL is refused before connecting. `https` to a loopback host
+  is allowed. TLS is rustls with the `ring` provider; a failed handshake (untrusted certificate,
+  wrong hostname, expired) stops the run as `failure.kind` `tls` with the library's reason and is
+  not retried. The HMAC, acknowledgement and recovery rules below apply unchanged over TLS.
   Headers: `X-TokenScope-Signature: sha256=<hex HMAC-SHA256 of the exact body bytes>` and
   `X-TokenScope-Delivery: <delivery_id>`. The key is a shared secret file (at least 32 bytes after
   trimming). The signature authenticates the sender to the receiver. The chain observation is
@@ -768,7 +776,8 @@ Configuration, all local and synthetic:
 
 | Setting | Flag | Environment variable |
 |---|---|---|
-| Receiver URL, a loopback `http` URL | `--url` | `TOKENSCOPE_SCAN_MONITOR_URL` |
+| Receiver URL: loopback `http` or `https`, or a remote `https` URL with `--allow-remote` | `--url` | `TOKENSCOPE_SCAN_MONITOR_URL` |
+| Extra CA certificates (PEM) to trust, for a private receiver | `--ca-file` | `TOKENSCOPE_SCAN_MONITOR_CA_FILE` |
 | Shared secret file, at least 32 bytes after trimming, owner-only (`chmod 600`) | `--secret-file` | `TOKENSCOPE_SCAN_MONITOR_SECRET_FILE` |
 | Consumer name (the cursor in the monitor state) | `--consumer` | none |
 | Delivery state file | `--delivery-state` | none; default `<state>.<consumer>.delivery.json` |
@@ -859,3 +868,54 @@ fixture: it starts `tokenscope-scan-receiver` on a port the operating system pic
 `port: N` and `url: ...` first, delivers, prints the outcome and the delivery state, and stops
 only the receiver it started. The exit status is the delivery's (0 complete, 6 stopped, 2 setup
 error). Set `TOKENSCOPE_SCAN_BIN_DIR` to use built binaries from another directory.
+
+### Product operations
+
+Each function takes explicit paths and an explicit source or secret file, reads no clock and
+opens no connection the caller did not configure. Each returns `ProductOutput {schema, json,
+text}`; failures are `ProductError::Input` (unreadable or malformed input, a missing state file)
+or `ProductError::Refused` (a rule said no). State files are written one process at a time.
+
+| Function | Schema | What it does |
+|---|---|---|
+| `send(&SendRequest)` | `tokenscope-scan.send-result.v1` | Deliver the consumer's pending events to a receiver with the durable sender; outcome, delivery state and provenance. A stopped run is a result. A receiver that is not loopback needs `https` and `allow_non_loopback`; plaintext `http` to such a host is always refused, a certificate that does not validate stops the run as `tls`, and `ca_file` adds a CA to trust. The secret comes from a file and is never printed. |
+| `subscribe(state, report_json, config_accounts, &source)` | `tokenscope-scan.subscription-change.v1` | Watch the program a saved report describes; creates the state if absent. Returns the first event when the report is already out of date. |
+| `poll(state, subscription, &source)` | `tokenscope-scan.poll-result.v1` | Read once, record and save what is new. `learned: false` is a result. |
+| `subscriptions(state)` | `tokenscope-scan.subscriptions.v1` | List the watched programs with freshness and event counts. |
+| `unsubscribe(state, id)` | `tokenscope-scan.subscription-change.v1` | Stop watching; past events stay. |
+| `prune(state)` | `tokenscope-scan.prune-result.v1` | Drop events every consumer has received; nothing without consumers. |
+| `delivery_status(state, ledger)` | `tokenscope-scan.delivery-status.v1` | Subscriptions with freshness, each consumer's cursor and pending count, and the delivery state when the ledger exists. |
+| `sign_report(report_json, key_id, seed_file, signed_at)` | `tokenscope-scan.signed-report.v1` | Sign a saved report with a development key. The seed file must start with `SYNTHETIC` and the key id with `synthetic-`; anything else is refused. |
+| `generate_dev_key(seed_file, key_id)` | `tokenscope-scan.dev-key.v1` | Create a synthetic key: an owner-only seed file (never overwritten, never printed) and the `signers_entry` to put in a signers file marked `"synthetic": true`. |
+| `monitor_freshness_bytes(state_json, slot)`, `delivery_state_bytes(ledger_json)`, `subscriptions_bytes(state_json)`, `delivery_status_bytes(state_json, ledger_json: Option<&[u8]>)` | as the file variants | The read-only views on bytes already held; empty or malformed input is an error, never an empty monitor. Expected outputs on the monitor example are in `fixtures/examples/ops/`. |
+
+`subscribe` and `poll` read only the `AccountSource` passed in. A test passes a mock; a caller with
+a configured endpoint passes `rpc::HttpRpc::with_endpoint(cluster, url)`.
+
+```rust
+use std::path::Path;
+use tokenscope_scan::product::{self, SendRequest};
+
+// Sign a saved report with a development key, then send the monitor's events to a local receiver.
+product::generate_dev_key(Path::new("dev.seed"), "synthetic-dev-1")?;
+let signed = product::sign_report(&std::fs::read("report.json")?, "synthetic-dev-1", Path::new("dev.seed"), 1_700_000_000)?;
+let request = SendRequest::new(
+    Path::new("monitor.json"), Path::new("monitor.json.web.delivery.json"), "web",
+    "http://127.0.0.1:8787/v1/monitor/deliveries", Path::new("secret"),
+);
+let sent = product::send(&request)?;          // schema tokenscope-scan.send-result.v1
+println!("{}", sent.text);
+
+// Watch a program through a source you configured, then read the change.
+let rpc = tokenscope_scan::rpc::HttpRpc::with_endpoint(tokenscope_scan::id::Cluster::Devnet, "http://127.0.0.1:8899");
+product::subscribe(Path::new("monitor.json"), &std::fs::read("scan.json")?, &[], &rpc)?;
+let changed = product::poll(Path::new("monitor.json"), "sub-1", &rpc)?;
+let status = product::delivery_status(Path::new("monitor.json"), None)?;
+```
+
+`tests/product_ops.rs` runs each of these on synthetic data with a mock chain and a loopback
+receiver. `tests/tls_delivery.rs` runs a local TLS receiver with the synthetic test certificates in
+`fixtures/tls` (regenerate with `fixtures/tls/generate.sh`; the keys are test-only and checked in):
+acceptance with the given CA by name and address, an untrusted certificate, a hostname mismatch, a
+bad CA file, and remote plaintext refused. Not possible here: signing with a production identity
+(refused by design).

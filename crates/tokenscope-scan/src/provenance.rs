@@ -388,3 +388,14 @@ impl Verification {
         bytes
     }
 }
+
+/// Read a development signing seed: first line `SYNTHETIC`, second line 64 lowercase hex
+/// characters. Refuses anything else, so a seed file that is not marked synthetic can never sign.
+pub fn read_synthetic_seed(path: &std::path::Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut lines = text.lines();
+    if lines.next() != Some("SYNTHETIC") {
+        return Err("refused: the seed file is not marked SYNTHETIC".into());
+    }
+    Ok(lines.next().unwrap_or_default().trim().to_owned())
+}
