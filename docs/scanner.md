@@ -125,8 +125,10 @@ beyond it. Files written before `next_event` and `delivered` existed still load.
 refusal stops delivery with the cursor before the refused event. Delivery is
 at least once: after a crash between delivery and `save`, an event is repeated,
 so a sink must treat `(subscription, sequence)` as its idempotency key.
-`prune_delivered` drops only events every consumer has received. Scan ships no
-sink and sends nothing. HTTP reads make at most three attempts, only for 429,
+`prune_delivered` drops only events every consumer has received. The library
+itself sends nothing: a sink does. The one sink Scan ships, `delivery::HttpSink`,
+posts to a loopback receiver (see [Monitor event delivery](#monitor-event-delivery)).
+HTTP reads make at most three attempts, only for 429,
 5xx and transport errors; other statuses and RPC errors are not retried.
 
 A state file saved by this revision cannot be read by earlier revisions; see
@@ -146,8 +148,11 @@ the event's canonical JSON: the same event always has the same key, and a
 restore that reuses a `(subscription, sequence)` for a different event gives a
 different key, so consumers should de-duplicate on the key.
 
-The history has no automatic pruning. Only one
-process may write a state file at a time.
+The history has no automatic pruning. Only one process may write a state file
+at a time. `tokenscope-scan-monitor deliver` enforces this for itself with a
+lock beside its delivery state file (see [Interruption and recovery](#interruption-and-recovery));
+nothing stops a `poll` or another tool from writing the same state file, so
+callers still coordinate those.
 
 ### WEB17 handoff
 
@@ -159,7 +164,7 @@ process may write a state file at a time.
 | Changed semantics | New subscription, history and event types; `AccountSource::get_finalized_accounts` with a failing default. Existing report fields and comparisons are unchanged. |
 | Approved sample | [events.json](../fixtures/monitoring/events.json), SHA-256 `d4eb4ba924c6acecc6e6821c599326958866a4f3e4fea987488bacd05af1d4b0`, synthetic |
 | Consumer duties | Track the last `sequence` seen. Show `unverifiable` as unknown, never as unchanged. Offer retests only for a person to approve. |
-| Limits | Local library only. No scheduler, hosted service, delivery channel, user accounts or customer activation. Web owns user subscriptions and delivery. Live collection was sampled once on public devnet (read-only, 2026-12-17): recorded slots stayed within an independent finalized-slot bracket, an unchanged program stayed `current`, and an unreachable source gave one `unverifiable` event and left freshness `unknown`. No live change, lagging-node, rate-limit or mainnet case was exercised. |
+| Limits | Local library only. No scheduler, hosted service, user accounts or customer activation. Web owns user subscriptions and the receiving side of delivery. (This is the handoff as recorded at the Scan base above; loopback delivery to a receiver was added afterwards and is described under [Monitor event delivery](#monitor-event-delivery).) Live collection was sampled once on public devnet (read-only, 2026-12-17): recorded slots stayed within an independent finalized-slot bracket, an unchanged program stayed `current`, and an unreachable source gave one `unverifiable` event and left freshness `unknown`. No live change, lagging-node, rate-limit or mainnet case was exercised. |
 | Compatibility and rollback | Additive for reports. Monitor state saved by a later revision is not readable by this one; see [Rollback and monitor state compatibility](#rollback-and-monitor-state-compatibility). Keep state files; do not delete them. |
 | Reviewer | Pending |
 
@@ -726,7 +731,8 @@ cursors and `Monitor::deliver` are unchanged; delivery to a receiver is added on
 * **Acknowledgement.** The receiver answers JSON `{status, last_sequence, reason}`: 200
   `accepted` or `duplicate`; 202 `gap` (events are missing, `last_sequence` is what it holds); 409
   `conflict`; 401 bad signature; 400 malformed. A 200 counts only if `last_sequence` covers the
-  event. A receiver that has recorded nothing accepts any first sequence.
+  event. The sender also treats 404 (no such subscription) and 429 as refusals; see
+  [Sending to the Web receiver](#sending-to-the-web-receiver-post-v1monitordeliveries). A receiver that has recorded nothing accepts any first sequence.
 * **Sender behavior.** Transient failures (connection, timeout, 5xx, an unusable ack) retry up to
   `max_attempts` with doubling backoff, then stop with `unavailable`; the cursor stays before the
   event. A `gap` rewinds the consumer to the receiver's last sequence and resends (bounded); if
@@ -826,8 +832,11 @@ a CLI, TUI or report need not duplicate parsing or rules: `pilot_report`, `lifec
 (`tokenscope-scan.delivery-state.v1`, the persistent delivery state with its text and JSON
 renderers).
 Refusals (input not marked synthetic) and unreadable input are errors, never empty results; a
-rejected or unsigned document is a `verify_signed` result. Freshness and delivery-outcome
-documents (`tokenscope-scan.delivery-outcome.v1`) carry `provenance`: the chain observation is an
+rejected or unsigned document is a `verify_signed` result. The freshness document
+(`tokenscope-scan.monitor-freshness.v1`) and the delivery state carry `provenance`; so does
+`DeliveryOutcome::to_json` (`tokenscope-scan.delivery-outcome.v1`), although `tokenscope-scan-monitor
+deliver` still prints the bare outcome object it always has, for compatibility, and the delivery
+state is where a product surface shows provenance after a run. In each: the chain observation is an
 unauthenticated RPC observation, delivery authenticates only the sender to the receiver, and the
 state file is unsigned.
 
