@@ -1,0 +1,78 @@
+{
+  "schema": "tokenscope-scan.example-manifest.v1",
+  "synthetic": true,
+  "note": "Synthetic pilot report pairs for product::lifecycle_compare. Reports are produced by product::pilot_report from the scope and scan files named here; the test regenerates them and requires equality. Movement is never read as improvement.",
+  "reports": {
+    "base": {
+      "scope": "../../pilot/scope.json",
+      "scan": "../../pilot/scan.json",
+      "report": "report-base.json"
+    },
+    "no-finding": {
+      "scope": "../../pilot/scope.json",
+      "scan": "scan-no-finding.json",
+      "report": "report-no-finding.json"
+    },
+    "digest-changed": {
+      "scope": "scope-digest-changed.json",
+      "scan": "scan-digest-changed.json",
+      "report": "report-digest-changed.json"
+    }
+  },
+  "cases": [
+    {
+      "name": "finding disappears",
+      "earlier": "base",
+      "later": "no-finding",
+      "program_digest": "unchanged",
+      "text_contains": [
+        "- Program digest: unchanged",
+        "- finding no longer recorded: T22-FEE-MISMATCH@record"
+      ],
+      "text_absent": [
+        "- finding added"
+      ]
+    },
+    {
+      "name": "finding appears",
+      "earlier": "no-finding",
+      "later": "base",
+      "program_digest": "unchanged",
+      "text_contains": [
+        "- Program digest: unchanged",
+        "- finding added: T22-FEE-MISMATCH@record"
+      ],
+      "text_absent": [
+        "no longer recorded"
+      ]
+    },
+    {
+      "name": "program digest differs",
+      "earlier": "base",
+      "later": "digest-changed",
+      "program_digest": "changed",
+      "text_contains": [
+        "- Program digest: changed",
+        "- no item or finding moved"
+      ],
+      "text_absent": [
+        "- finding added",
+        "no longer recorded"
+      ]
+    },
+    {
+      "name": "nothing changed",
+      "earlier": "base",
+      "later": "base",
+      "program_digest": "unchanged",
+      "text_contains": [
+        "- Program digest: unchanged",
+        "- no item or finding moved"
+      ],
+      "text_absent": [
+        "- finding added",
+        "no longer recorded"
+      ]
+    }
+  ]
+}

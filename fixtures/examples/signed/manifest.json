@@ -1,0 +1,39 @@
+{
+  "schema": "tokenscope-scan.example-manifest.v1",
+  "synthetic": true,
+  "note": "Synthetic signed-report examples for product::verify_signed. All signatures use synthetic seeds from fixtures/provenance. The keys have no real owner. `now` is a realistic clock reading; the open key period has no end, so `--at` can be omitted.",
+  "signers": "signers.json",
+  "now": 1800000000,
+  "cases": [
+    {
+      "file": "signed-authenticated.json",
+      "state": "authenticated",
+      "reason": null,
+      "explanation": "Signed with synthetic-example-open at 1700000000. The key period never ends, so it verifies at any later time."
+    },
+    {
+      "file": "signed-tampered.json",
+      "state": "rejected",
+      "reason": "payload_digest_mismatch",
+      "explanation": "The first finding's severity was edited after signing."
+    },
+    {
+      "file": "signed-revoked.json",
+      "state": "rejected",
+      "reason": "revoked_key",
+      "explanation": "Signed with a key the signers file lists as revoked."
+    },
+    {
+      "file": "signed-unknown-key.json",
+      "state": "rejected",
+      "reason": "unknown_key",
+      "explanation": "Signed with a key id the signers file does not list."
+    },
+    {
+      "file": "unsigned.json",
+      "state": "unauthenticated",
+      "reason": "the document carries no signature",
+      "explanation": "A plain pilot report document with no signature: nothing to verify, which is not the same as rejected."
+    }
+  ]
+}

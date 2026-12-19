@@ -831,3 +831,22 @@ documents (`tokenscope-scan.delivery-outcome.v1`) carry `provenance`: the chain 
 unauthenticated RPC observation, delivery authenticates only the sender to the receiver, and the
 state file is unsigned.
 
+
+## Product examples
+
+Synthetic examples for a product surface to run its commands against, under `fixtures/examples`.
+Each directory has a `manifest.json` (`tokenscope-scan.example-manifest.v1`) stating what every file
+must produce, and `tests/product_examples.rs` runs them through the `product` entry points, so a
+manifest and its files cannot drift apart. All keys, seeds, reviewers and programs are synthetic.
+
+| Directory | Entry point | Contents |
+|---|---|---|
+| `signed/` | `verify_signed` | `signers.json` with an open-ended key (no `not_after`, so it verifies at any later time and `--at` can be omitted) and a revoked key. `signed-authenticated.json` is `authenticated`; `signed-tampered.json` is rejected `payload_digest_mismatch`; `signed-revoked.json` `revoked_key`; `signed-unknown-key.json` `unknown_key`; `unsigned.json` is `unauthenticated` (nothing to verify, not a rejection). A clock reading before the signature is still `outside_key_period`. |
+| `monitor/` | `monitor_freshness`, `retest_ledger` | `state-four-subscriptions.json`: `sub-1` current, `sub-2` stale (program bytes changed), `sub-3` never observed (unknown, never current), `sub-4` changed metadata (upgrade authority moved). `retest-ledger.json`: `sub-2:1` approved (not run), `sub-3:2` pending, `sub-4:3` declined, each naming a real event in the state file. Read freshness at finalized slot 4100. |
+| `compare/` | `lifecycle_compare` | Pilot reports from `product::pilot_report` for one program: `base` (one finding), `no-finding` and `digest-changed`. The manifest lists four pairs: a finding disappears, a finding appears, the program digest differs (digest `changed`; no item moved because the changed scope pins the new digest) and nothing changed. Movement is never read as improvement. |
+
+`scripts/local-delivery-demo.sh` runs monitor delivery end to end on loopback with the synthetic
+fixture: it starts `tokenscope-scan-receiver` on a port the operating system picks, prints
+`port: N` and `url: ...` first, delivers, prints the outcome and the delivery state, and stops
+only the receiver it started. The exit status is the delivery's (0 complete, 6 stopped, 2 setup
+error). Set `TOKENSCOPE_SCAN_BIN_DIR` to use built binaries from another directory.

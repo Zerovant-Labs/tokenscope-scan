@@ -1,0 +1,59 @@
+{
+  "schema": "tokenscope-scan.example-manifest.v1",
+  "synthetic": true,
+  "note": "Synthetic monitor examples for product::monitor_freshness and product::retest_ledger. The events were written by hand in the layout the monitor saves; every ledger request refers to a real event in the state file.",
+  "state": "state-four-subscriptions.json",
+  "ledger": "retest-ledger.json",
+  "latest_finalized_slot": 4100,
+  "subscriptions": [
+    {
+      "subscription": "sub-1",
+      "meaning": "current",
+      "report_freshness": "current",
+      "never_observed": false,
+      "last_observed_slot": 1100,
+      "slots_since_observed": 3000
+    },
+    {
+      "subscription": "sub-2",
+      "meaning": "stale: the program bytes and deploy slot changed",
+      "report_freshness": "stale",
+      "never_observed": false,
+      "last_observed_slot": 2005,
+      "slots_since_observed": 2095
+    },
+    {
+      "subscription": "sub-3",
+      "meaning": "unobserved: never read at a finalized slot, so unknown and never current",
+      "report_freshness": "unknown",
+      "never_observed": true,
+      "last_observed_slot": null,
+      "slots_since_observed": null
+    },
+    {
+      "subscription": "sub-4",
+      "meaning": "changed metadata: the upgrade authority moved, the program bytes did not",
+      "report_freshness": "stale",
+      "never_observed": false,
+      "last_observed_slot": 4007,
+      "slots_since_observed": 93
+    }
+  ],
+  "retest_requests": [
+    {
+      "request_id": "sub-2:1",
+      "state": "approved_not_run",
+      "decided_by": "Synthetic Reviewer"
+    },
+    {
+      "request_id": "sub-3:2",
+      "state": "pending",
+      "decided_by": null
+    },
+    {
+      "request_id": "sub-4:3",
+      "state": "declined",
+      "decided_by": "Synthetic Reviewer"
+    }
+  ]
+}
