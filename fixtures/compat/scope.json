@@ -1,0 +1,199 @@
+{
+  "synthetic": true,
+  "program_id": "11111111111111111111111111111112",
+  "idl": {
+    "address": "11111111111111111111111111111112",
+    "metadata": {
+      "name": "synthetic_vault",
+      "spec": "0.1.0"
+    },
+    "instructions": [
+      {
+        "name": "initialize",
+        "accounts": [
+          {
+            "name": "authority",
+            "signer": true,
+            "writable": true
+          },
+          {
+            "name": "vault",
+            "writable": true,
+            "pda": {
+              "seeds": [
+                {
+                  "kind": "const",
+                  "value": [
+                    118
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "mint"
+          },
+          {
+            "name": "system_program",
+            "address": "11111111111111111111111111111111"
+          }
+        ]
+      },
+      {
+        "name": "deposit",
+        "accounts": [
+          {
+            "name": "depositor",
+            "signer": true
+          },
+          {
+            "name": "vault",
+            "writable": true,
+            "pda": {
+              "seeds": [
+                {
+                  "kind": "const",
+                  "value": [
+                    118
+                  ]
+                },
+                {
+                  "kind": "account",
+                  "path": "mint"
+                }
+              ]
+            }
+          },
+          {
+            "name": "mint"
+          }
+        ]
+      },
+      {
+        "name": "withdraw",
+        "accounts": [
+          {
+            "name": "owner",
+            "signer": true
+          },
+          {
+            "name": "vault",
+            "writable": true,
+            "pda": {
+              "seeds": [
+                {
+                  "kind": "const",
+                  "value": [
+                    118
+                  ]
+                },
+                {
+                  "kind": "arg",
+                  "path": "id"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "wallets": [
+    {
+      "id": "wallet-alice",
+      "synthetic": true,
+      "authorized_to_sign": true
+    },
+    {
+      "id": "wallet-bob",
+      "synthetic": true,
+      "authorized_to_sign": false
+    }
+  ],
+  "bindings": [
+    {
+      "instruction": "initialize",
+      "account": "authority",
+      "wallet": "wallet-alice"
+    },
+    {
+      "instruction": "deposit",
+      "account": "depositor",
+      "wallet": "wallet-bob"
+    }
+  ],
+  "vaults": [
+    {
+      "name": "vault-a",
+      "authority": "program_pda",
+      "mint_set": "control-positive",
+      "freeze_authority": false
+    },
+    {
+      "name": "vault-b",
+      "authority": "wallet",
+      "mint_set": "fee-delegate-confidential",
+      "freeze_authority": true
+    }
+  ],
+  "mint_sets": [
+    {
+      "name": "control-positive",
+      "extensions": [
+        "TransferFeeConfig",
+        "Pausable"
+      ],
+      "control": "positive"
+    },
+    {
+      "name": "control-negative",
+      "extensions": [
+        "ScaledUiAmount",
+        "InterestBearingConfig"
+      ],
+      "control": "negative"
+    },
+    {
+      "name": "fee-delegate-confidential",
+      "extensions": [
+        "TransferFeeConfig",
+        "PermanentDelegate",
+        "ConfidentialTransferMint"
+      ],
+      "control": null
+    },
+    {
+      "name": "nontransferable-confidential",
+      "extensions": [
+        "NonTransferable",
+        "ConfidentialTransferMint"
+      ],
+      "control": null
+    },
+    {
+      "name": "three-extension",
+      "extensions": [
+        "TransferFeeConfig",
+        "TransferHook",
+        "Pausable"
+      ],
+      "control": null
+    },
+    {
+      "name": "future-extension",
+      "extensions": [
+        "TransferFeeConfig",
+        "FutureExtension"
+      ],
+      "control": null
+    }
+  ],
+  "policy": {
+    "required": [
+      "TransferFeeConfig"
+    ],
+    "prohibited": [
+      "PermanentDelegate"
+    ]
+  }
+}

@@ -676,3 +676,73 @@ files must set `"synthetic": true`; anything else is refused. Fixtures with synt
 only: `fixtures/provenance`. The existing release-signature checks (`verify_signed_release_evidence`,
 `PublisherTrust`) are untouched.
 
+## Compatibility analysis of a synthetic protocol
+
+`tokenscope-scan-compat [--fixture | --scope FILE] [--format json|text]` (module `compat`, schema
+`tokenscope-scan.compat-report.v1`) analyzes one synthetic scope and refuses anything not marked
+synthetic (exit 3). It reuses the IDL decoding and the Framework inventory; it adds structure and
+runs nothing.
+
+* **Account resolution.** Per instruction account: `fixed`, `derived_from_constants`,
+  `derived_given` (needs `account:` or `arg:` inputs) or `dynamic` (caller-chosen). Dynamic and
+  input-dependent accounts are listed under `unassessed`.
+* **Synthetic wallets.** A dynamic signer needs a binding to a listed, synthetic, authorized wallet:
+  `authorized`, `refused` (unlisted or not authorized) or `unassessed` (no binding).
+* **Custody and vaults.** Declared authority kind and the mint powers that follow from the
+  extension set (permanent delegate, pausable, freeze, confidential amounts). Marked declared,
+  not observed.
+* **Policy screen.** Required and prohibited extensions per mint set: `conforms`, `violates` or
+  `unassessed` for extensions outside the Framework inventory. The Framework-scoped PROFILE-1
+  flow (`compatibility_report`) is unchanged; this screen precedes it.
+* **Extension interactions.** `prohibited`, `inconclusive`, `initialization_accepted` (pairs
+  initialized on the pinned runtime; behavior across them not shown), `unsupported`, `untested`
+  or `unassessed`, restating Framework's X25 inventory and X26 matrix for the pinned ELF only.
+  Sets labeled `positive` or `negative` are controls: the report says `matched` or `MISMATCH`
+  and a mismatch is listed under `unassessed` so a stale rule table cannot pass quietly.
+
+No score and no coverage percentage. Fixtures: `fixtures/compat`.
+
+## Monitor event delivery
+
+Event schema `tokenscope-scan.monitor-event.v1` (module `delivery`). The existing monitor state,
+cursors and `Monitor::deliver` are unchanged; delivery to a receiver is added on top.
+
+```json
+{"schema": "tokenscope-scan.monitor-event.v1", "delivery_id": "sub-1:2",
+ "content_sha256": "hex", "event": { "...MonitorEvent..." : null },
+ "explanation": "...", "retest_requires_human_approval": true,
+ "authentication": {"sender": "...", "observation_source": "unauthenticated: ..."}}
+```
+
+* **Transport.** HTTP POST to a loopback URL only (`127.0.0.1`, `localhost` or `[::1]`; every
+  resolved address must be loopback, `https` and remote hosts are refused before connecting).
+  Headers: `X-TokenScope-Signature: sha256=<hex HMAC-SHA256 of the exact body bytes>` and
+  `X-TokenScope-Delivery: <delivery_id>`. The key is a shared secret file (at least 32 bytes after
+  trimming). The signature authenticates the sender to the receiver. The chain observation is
+  stated as unauthenticated.
+* **Idempotency.** `delivery_id` = subscription id + sequence. `content_sha256` is the event's
+  existing idempotency key, so a restored state that reuses an id for different content is a
+  conflict, not a duplicate.
+* **Acknowledgement.** The receiver answers JSON `{status, last_sequence, reason}`: 200
+  `accepted` or `duplicate`; 202 `gap` (events are missing, `last_sequence` is what it holds); 409
+  `conflict`; 401 bad signature; 400 malformed. A 200 counts only if `last_sequence` covers the
+  event. A receiver that has recorded nothing accepts any first sequence.
+* **Sender behavior.** Transient failures (connection, timeout, 5xx, an unusable ack) retry up to
+  `max_attempts` with doubling backoff, then stop with `unavailable`; the cursor stays before the
+  event. A `gap` rewinds the consumer to the receiver's last sequence and resends (bounded); if
+  that history was pruned the outcome is `unrecoverable`. `conflict` and `rejected` stop without
+  advancing. Outcomes: `complete`, `stopped`, `unrecoverable`.
+* **Persistence.** Monitor state keeps subscriptions, history and cursors as before. The receiver
+  state (`last_sequence`, seen ids and digests) is a JSON file written before acknowledging.
+* **Commands.** `tokenscope-scan-monitor deliver|freshness|retest` and a minimal conformance
+  receiver `tokenscope-scan-receiver` (loopback only). `deliver` exits 0 complete, 6 stopped or
+  unrecoverable. `freshness` (`tokenscope-scan.monitor-freshness.v1`) reports per subscription the
+  report freshness, the last observed slot and slots since it at a caller-given finalized slot,
+  and `never_observed`: an unobserved subscription is unknown, never current.
+* **Retests.** `RetestLedger` (`tokenscope-scan.retest-requests.v1`) records a request per event
+  that left a report stale or unknown; only a named person can approve or decline, and approval
+  is recorded as `approved_not_run`. Scan never runs a retest.
+
+Sample envelope: `fixtures/monitoring/event-envelope.json`; synthetic state and secret:
+`fixtures/monitoring/state.json`, `synthetic-secret.txt`.
+
