@@ -348,3 +348,43 @@ pub fn public_key_hex(seed_hex: &str) -> Option<String> {
     let pair = Ed25519KeyPair::from_seed_unchecked(&seed).ok()?;
     Some(hex(pair.public_key().as_ref()))
 }
+
+/// Schema of a verification result document.
+pub const VERIFICATION_SCHEMA: &str = "tokenscope-scan.verification.v1";
+
+impl Authentication {
+    /// One plain sentence.
+    pub fn render(&self) -> String {
+        match self {
+            Self::Authenticated {
+                key_id,
+                signer,
+                signed_at,
+            } => crate::visible(&format!(
+                "authenticated: signed with key {key_id} ({signer}) at {signed_at}. This shows the key signed these bytes, not that the report is right."
+            )),
+            Self::Unauthenticated { reason } => format!("unauthenticated: {reason}."),
+            Self::Rejected { reason } => format!(
+                "REJECTED: {}. Do not rely on this document.",
+                serde_json::to_value(reason)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default()
+            ),
+        }
+    }
+}
+
+impl Verification {
+    /// `{schema, authentication, rendered}`. The payload is not repeated.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": VERIFICATION_SCHEMA,
+            "authentication": self.authentication,
+            "rendered": self.authentication.render(),
+        }))
+        .unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
+}

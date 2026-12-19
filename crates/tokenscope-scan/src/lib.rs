@@ -14,6 +14,7 @@ pub mod id;
 pub mod idl;
 pub mod lifecycle;
 pub mod pilot;
+pub mod product;
 pub mod provenance;
 pub mod rpc;
 

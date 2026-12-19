@@ -543,3 +543,52 @@ pub fn compare_assessments(
         findings_removed: fa.difference(&fb).cloned().collect(),
     })
 }
+
+/// Schema of a saved-assessment comparison document.
+pub const COMPARISON_SCHEMA: &str = "tokenscope-scan.assessment-comparison.v1";
+
+impl AssessmentComparison {
+    /// Plain text.
+    pub fn render(&self) -> String {
+        let mut o = String::from("# Assessment comparison\n\n");
+        let mut line = |s: String| {
+            o.push_str(&crate::visible(&s));
+            o.push('\n');
+        };
+        line(format!("- Program: {}", self.program_id));
+        line(format!("- Program digest: {}", self.program_digest));
+        for m in &self.movements {
+            line(format!(
+                "- {} {}: {} then {}",
+                m.kind, m.name, m.earlier, m.later
+            ));
+        }
+        for f in &self.findings_added {
+            line(format!("- finding added: {f}"));
+        }
+        for f in &self.findings_removed {
+            line(format!("- finding no longer recorded: {f}"));
+        }
+        if self.movements.is_empty()
+            && self.findings_added.is_empty()
+            && self.findings_removed.is_empty()
+        {
+            line("- no item or finding moved".into());
+        }
+        line("- Movement is not read as improvement. Inputs are unsigned unless verified separately.".into());
+        o
+    }
+
+    /// `{schema, authentication, report, rendered}`.
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema": COMPARISON_SCHEMA,
+            "authentication": Authentication::unsigned(),
+            "report": self,
+            "rendered": self.render(),
+        }))
+        .unwrap_or_default();
+        bytes.push(b'\n');
+        bytes
+    }
+}
