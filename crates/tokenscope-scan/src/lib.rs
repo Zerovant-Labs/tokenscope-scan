@@ -10,6 +10,7 @@ pub mod autoscan;
 pub mod classify;
 pub mod compat;
 pub mod delivery;
+pub mod durable;
 pub mod id;
 pub mod idl;
 pub mod lifecycle;
@@ -2877,14 +2878,7 @@ impl Monitor {
         consumer: &str,
         sink: &mut dyn EventSink,
     ) -> Result<usize, MonitorError> {
-        if consumer.is_empty()
-            || consumer.len() > 64
-            || !consumer
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        {
-            return Err(MonitorError::InvalidConsumer);
-        }
+        Self::check_consumer(consumer)?;
         if !self.delivered.contains_key(consumer) && self.delivered.len() >= MAX_CONSUMERS {
             return Err(MonitorError::TooManyConsumers);
         }
@@ -2903,6 +2897,41 @@ impl Monitor {
         }
         self.delivered.insert(consumer.into(), cursor);
         Ok(count)
+    }
+
+    /// The next event `consumer` has not been handed, without handing it. A consumer first seen
+    /// starts at the oldest retained event.
+    pub fn next_pending(&self, consumer: &str) -> Result<Option<&MonitorEvent>, MonitorError> {
+        Self::check_consumer(consumer)?;
+        let first = self.events.first().map_or(self.next_event, |e| e.sequence);
+        let cursor = self.delivered.get(consumer).copied().unwrap_or(first - 1);
+        Ok(self.events_after(cursor).first())
+    }
+
+    /// Record that `consumer` was handed the event [`Self::next_pending`] returned, and nothing
+    /// else: the cursor moves exactly one event, so a caller can save it after every
+    /// acknowledgement and a crash repeats at most that one event.
+    pub fn acknowledge(&mut self, consumer: &str, sequence: u64) -> Result<(), MonitorError> {
+        if self.next_pending(consumer)?.map(|e| e.sequence) != Some(sequence) {
+            return Err(MonitorError::InvalidCursor);
+        }
+        if !self.delivered.contains_key(consumer) && self.delivered.len() >= MAX_CONSUMERS {
+            return Err(MonitorError::TooManyConsumers);
+        }
+        self.delivered.insert(consumer.into(), sequence);
+        Ok(())
+    }
+
+    fn check_consumer(consumer: &str) -> Result<(), MonitorError> {
+        if consumer.is_empty()
+            || consumer.len() > 64
+            || !consumer
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(MonitorError::InvalidConsumer);
+        }
+        Ok(())
     }
 
     /// The highest sequence handed to `consumer`, or `None` for an unknown consumer.

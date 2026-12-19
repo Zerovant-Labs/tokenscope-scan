@@ -3,26 +3,30 @@
 //! makes is to a loopback receiver. It never runs a scan or a retest.
 //!
 //! ```text
-//! tokenscope-scan-monitor deliver   --state FILE --consumer NAME --url http://127.0.0.1:PORT/PATH --secret-file FILE [--attempts N] [--backoff-ms N]
+//! tokenscope-scan-monitor deliver   --state FILE --consumer NAME [--url http://127.0.0.1:PORT/PATH] [--secret-file FILE] [--delivery-state FILE] [--attempts N] [--backoff-ms N]
+//! tokenscope-scan-monitor delivery-state --delivery-state FILE [--json]
 //! tokenscope-scan-monitor freshness --state FILE [--latest-slot N]
 //! tokenscope-scan-monitor retest request --state FILE --ledger FILE --event SUBSCRIPTION:SEQUENCE
 //! tokenscope-scan-monitor retest approve|decline --ledger FILE --id ID --by PERSON
 //! ```
 //!
-//! `deliver` prints the outcome as JSON and saves the cursor; it exits 0 when complete and 6
-//! when stopped or unrecoverable. Usage errors exit 2.
+//! `deliver` prints the outcome as JSON and saves the cursor and the delivery state after every
+//! acknowledgement, so killing it at any point loses nothing: the next run resumes, and a replayed
+//! event is acknowledged once. It exits 0 when complete and 6 when stopped or unrecoverable;
+//! usage errors exit 2. `--url` and `--secret-file` default to the environment variables
+//! `TOKENSCOPE_SCAN_MONITOR_URL` and `TOKENSCOPE_SCAN_MONITOR_SECRET_FILE`; the secret itself is
+//! only ever read from a file. `--delivery-state` defaults to `<state>.<consumer>.delivery.json`.
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
 use tokenscope_scan::{
     Monitor,
-    delivery::{
-        DeliveryOutcome, HttpSinkConfig, RetestLedger, deliver_to_receiver, freshness_report,
-        read_secret,
-    },
+    delivery::{DeliveryOutcome, HttpSinkConfig, RetestLedger, freshness_report, read_secret},
+    durable::{self, DurableError},
+    product,
 };
 
-const USAGE: &str = "usage:\n  tokenscope-scan-monitor deliver --state FILE --consumer NAME --url URL --secret-file FILE [--attempts N] [--backoff-ms N]\n  tokenscope-scan-monitor freshness --state FILE [--latest-slot N]\n  tokenscope-scan-monitor retest request --state FILE --ledger FILE --event SUBSCRIPTION:SEQUENCE\n  tokenscope-scan-monitor retest approve|decline --ledger FILE --id ID --by PERSON\nThe URL must be a loopback http URL. A retest is only ever recorded, never run.";
+const USAGE: &str = "usage:\n  tokenscope-scan-monitor deliver --state FILE --consumer NAME [--url URL] [--secret-file FILE] [--delivery-state FILE] [--attempts N] [--backoff-ms N]\n  tokenscope-scan-monitor delivery-state --delivery-state FILE [--json]\n  tokenscope-scan-monitor freshness --state FILE [--latest-slot N]\n  tokenscope-scan-monitor retest request --state FILE --ledger FILE --event SUBSCRIPTION:SEQUENCE\n  tokenscope-scan-monitor retest approve|decline --ledger FILE --id ID --by PERSON\nThe URL must be a loopback http URL; --url and --secret-file fall back to TOKENSCOPE_SCAN_MONITOR_URL and TOKENSCOPE_SCAN_MONITOR_SECRET_FILE. A retest is only ever recorded, never run.";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -100,56 +104,86 @@ fn retest(rest: &[String]) -> ExitCode {
     }
 }
 
+fn deliver(rest: &[String]) -> ExitCode {
+    let (Some(state), Some(consumer)) = (flag(rest, "--state"), flag(rest, "--consumer")) else {
+        return usage("deliver needs --state and --consumer");
+    };
+    let (Some(url), Some(secret)) = (
+        flag(rest, "--url").or_else(|| std::env::var("TOKENSCOPE_SCAN_MONITOR_URL").ok()),
+        flag(rest, "--secret-file")
+            .or_else(|| std::env::var("TOKENSCOPE_SCAN_MONITOR_SECRET_FILE").ok()),
+    ) else {
+        return usage(
+            "deliver needs a receiver URL and a secret file: --url and --secret-file, or TOKENSCOPE_SCAN_MONITOR_URL and TOKENSCOPE_SCAN_MONITOR_SECRET_FILE",
+        );
+    };
+    warn_if_shared(&secret);
+    let secret = match read_secret(&PathBuf::from(secret)) {
+        Ok(s) => s,
+        Err(e) => return usage(&e.to_string()),
+    };
+    let path = PathBuf::from(&state);
+    let ledger = flag(rest, "--delivery-state")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(format!("{state}.{consumer}.delivery.json")));
+    let config = HttpSinkConfig {
+        url,
+        secret,
+        max_attempts: flag(rest, "--attempts")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3),
+        backoff: Duration::from_millis(
+            flag(rest, "--backoff-ms")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(200),
+        ),
+        timeout: Duration::from_secs(5),
+    };
+    let outcome = match durable::deliver_durable(&path, &ledger, &consumer, config, 3) {
+        Ok(o) => o,
+        Err(e @ (DurableError::Locked(_) | DurableError::Mismatch(_))) => {
+            return usage(&e.to_string());
+        }
+        Err(e) => return usage(&e.to_string()),
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&outcome).unwrap_or_default()
+    );
+    if matches!(outcome, DeliveryOutcome::Complete { .. }) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(6)
+    }
+}
+
+/// The receiver wants an owner-only secret file; say so here rather than fail there.
+fn warn_if_shared(path: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+        eprintln!("warning: {path} is readable by others; use chmod 600");
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
-        Some("deliver") => {
-            let (Some(state), Some(consumer), Some(url), Some(secret)) = (
-                flag(rest, "--state"),
-                flag(rest, "--consumer"),
-                flag(rest, "--url"),
-                flag(rest, "--secret-file"),
-            ) else {
-                return usage("deliver needs --state, --consumer, --url and --secret-file");
+        Some("deliver") => deliver(rest),
+        Some("delivery-state") => {
+            let Some(ledger) = flag(rest, "--delivery-state") else {
+                return usage("--delivery-state is required");
             };
-            let secret = match read_secret(&PathBuf::from(secret)) {
-                Ok(s) => s,
-                Err(e) => return usage(&e.to_string()),
-            };
-            let path = PathBuf::from(state);
-            let mut monitor = match Monitor::load(&path) {
-                Ok(m) => m,
-                Err(e) => return usage(&e.to_string()),
-            };
-            let config = HttpSinkConfig {
-                url,
-                secret,
-                max_attempts: flag(rest, "--attempts")
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(3),
-                backoff: Duration::from_millis(
-                    flag(rest, "--backoff-ms")
-                        .and_then(|v| v.parse().ok())
-                        .unwrap_or(200),
-                ),
-                timeout: Duration::from_secs(5),
-            };
-            let outcome = match deliver_to_receiver(&mut monitor, &consumer, config, 3) {
-                Ok(o) => o,
-                Err(e) => return usage(&e.to_string()),
-            };
-            if let Err(e) = monitor.save(&path) {
-                return usage(&format!("could not save the cursor: {e}"));
-            }
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome).unwrap_or_default()
-            );
-            if matches!(outcome, DeliveryOutcome::Complete { .. }) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(6)
+            match product::delivery_state(&PathBuf::from(ledger)) {
+                Ok(out) if rest.iter().any(|a| a == "--json") => {
+                    print!("{}", String::from_utf8_lossy(&out.json));
+                    ExitCode::SUCCESS
+                }
+                Ok(out) => {
+                    print!("{}", out.text);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => usage(&e.to_string()),
             }
         }
         Some("freshness") => {
