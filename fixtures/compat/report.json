@@ -1,0 +1,241 @@
+{
+  "schema": "tokenscope-scan.compat-report.v1",
+  "authentication": {
+    "state": "unauthenticated",
+    "reason": "the document carries no signature"
+  },
+  "report": {
+    "program_id": "11111111111111111111111111111112",
+    "accounts": [
+      {
+        "instruction": "initialize",
+        "account": "authority",
+        "signer": true,
+        "resolution": {
+          "state": "dynamic"
+        }
+      },
+      {
+        "instruction": "initialize",
+        "account": "vault",
+        "signer": false,
+        "resolution": {
+          "state": "derived_from_constants"
+        }
+      },
+      {
+        "instruction": "initialize",
+        "account": "mint",
+        "signer": false,
+        "resolution": {
+          "state": "dynamic"
+        }
+      },
+      {
+        "instruction": "initialize",
+        "account": "system_program",
+        "signer": false,
+        "resolution": {
+          "state": "fixed"
+        }
+      },
+      {
+        "instruction": "deposit",
+        "account": "depositor",
+        "signer": true,
+        "resolution": {
+          "state": "dynamic"
+        }
+      },
+      {
+        "instruction": "deposit",
+        "account": "vault",
+        "signer": false,
+        "resolution": {
+          "state": "derived_given",
+          "needs": [
+            "account:mint"
+          ]
+        }
+      },
+      {
+        "instruction": "deposit",
+        "account": "mint",
+        "signer": false,
+        "resolution": {
+          "state": "dynamic"
+        }
+      },
+      {
+        "instruction": "withdraw",
+        "account": "owner",
+        "signer": true,
+        "resolution": {
+          "state": "dynamic"
+        }
+      },
+      {
+        "instruction": "withdraw",
+        "account": "vault",
+        "signer": false,
+        "resolution": {
+          "state": "derived_given",
+          "needs": [
+            "arg:id"
+          ]
+        }
+      }
+    ],
+    "wallets": [
+      {
+        "signer": "initialize.authority",
+        "state": "authorized",
+        "detail": "synthetic wallet wallet-alice is authorized to sign"
+      },
+      {
+        "signer": "deposit.depositor",
+        "state": "refused",
+        "detail": "wallet wallet-bob is not authorized to sign"
+      },
+      {
+        "signer": "withdraw.owner",
+        "state": "unassessed",
+        "detail": "no wallet binding in the scope"
+      }
+    ],
+    "custody": [
+      {
+        "vault": "vault-a",
+        "observations": [
+          "the vault authority is a program-derived address: only the program moves funds",
+          "the mint can be paused, which blocks transfers in and out",
+          "declared in the scope, not observed on chain"
+        ]
+      },
+      {
+        "vault": "vault-b",
+        "observations": [
+          "the vault authority is a single wallet: whoever holds that key moves funds",
+          "a permanent delegate can move funds out of this vault regardless of its authority",
+          "a freeze authority can freeze this vault's token account",
+          "confidential balances are unobservable; vault amounts are not covered",
+          "declared in the scope, not observed on chain"
+        ]
+      }
+    ],
+    "policy": [
+      {
+        "mint_set": "control-positive",
+        "state": "conforms",
+        "reasons": [
+          "every required extension is present and none prohibited is"
+        ]
+      },
+      {
+        "mint_set": "control-negative",
+        "state": "violates",
+        "reasons": [
+          "required TransferFeeConfig is missing"
+        ]
+      },
+      {
+        "mint_set": "fee-delegate-confidential",
+        "state": "violates",
+        "reasons": [
+          "prohibited PermanentDelegate is present"
+        ]
+      },
+      {
+        "mint_set": "nontransferable-confidential",
+        "state": "violates",
+        "reasons": [
+          "required TransferFeeConfig is missing"
+        ]
+      },
+      {
+        "mint_set": "three-extension",
+        "state": "conforms",
+        "reasons": [
+          "every required extension is present and none prohibited is"
+        ]
+      },
+      {
+        "mint_set": "future-extension",
+        "state": "unassessed",
+        "reasons": [
+          "FutureExtension is outside the supported inventory"
+        ]
+      }
+    ],
+    "interactions": [
+      {
+        "mint_set": "control-positive",
+        "status": "initialization_accepted",
+        "reasons": [
+          "initialization of this set was accepted on the pinned runtime; behavior across the extensions is not shown"
+        ],
+        "control": "matched"
+      },
+      {
+        "mint_set": "control-negative",
+        "status": "prohibited",
+        "reasons": [
+          "ScaledUiAmount with InterestBearingConfig: rejected by the pinned runtime (51)"
+        ],
+        "control": "matched"
+      },
+      {
+        "mint_set": "fee-delegate-confidential",
+        "status": "prohibited",
+        "reasons": [
+          "TransferFeeConfig with ConfidentialTransferMint needs ConfidentialTransferFeeConfig",
+          "confidential-transfer extensions are not supported for behavior; their amounts are not covered"
+        ],
+        "control": null
+      },
+      {
+        "mint_set": "nontransferable-confidential",
+        "status": "inconclusive",
+        "reasons": [
+          "NonTransferable with ConfidentialTransferMint: the interface forbids it, the pinned ELF accepts it",
+          "confidential-transfer extensions are not supported for behavior; their amounts are not covered"
+        ],
+        "control": null
+      },
+      {
+        "mint_set": "three-extension",
+        "status": "untested",
+        "reasons": [
+          "no observation covers this combination of three or more extensions or these extensions"
+        ],
+        "control": null
+      },
+      {
+        "mint_set": "future-extension",
+        "status": "unassessed",
+        "reasons": [
+          "FutureExtension is not in the inventory; treated as untested"
+        ],
+        "control": null
+      }
+    ],
+    "unassessed": [
+      "initialize.authority: dynamic account, the IDL cannot resolve it",
+      "initialize.mint: dynamic account, the IDL cannot resolve it",
+      "deposit.depositor: dynamic account, the IDL cannot resolve it",
+      "deposit.vault: derivable only given account:mint",
+      "deposit.mint: dynamic account, the IDL cannot resolve it",
+      "withdraw.owner: dynamic account, the IDL cannot resolve it",
+      "withdraw.vault: derivable only given arg:id",
+      "deposit.depositor: wallet wallet-bob is not authorized to sign",
+      "withdraw.owner: no wallet binding in the scope",
+      "vault vault-b: confidential amounts are unobservable",
+      "policy for future-extension: FutureExtension not in the supported inventory",
+      "interaction nontransferable-confidential: Inconclusive",
+      "interaction three-extension: Untested",
+      "interaction future-extension: Unassessed"
+    ],
+    "inventory_source": "tokenscope-framework docs/supported-extensions.md (X25 inventory 2026-12-16, X26 composition matrix), pinned Token-2022 ELF identity only"
+  },
+  "rendered": "# Compatibility analysis (synthetic protocol)\n\nProgram: 11111111111111111111111111111112\n\n## 1. Account resolution\n- initialize.authority (signer): DYNAMIC: chosen by the caller\n- initialize.vault: derived from constant seeds\n- initialize.mint: DYNAMIC: chosen by the caller\n- initialize.system_program: fixed address\n- deposit.depositor (signer): DYNAMIC: chosen by the caller\n- deposit.vault: derived given account:mint\n- deposit.mint: DYNAMIC: chosen by the caller\n- withdraw.owner (signer): DYNAMIC: chosen by the caller\n- withdraw.vault: derived given arg:id\n\n## 2. Synthetic wallet authorization\n- [authorized] initialize.authority: synthetic wallet wallet-alice is authorized to sign\n- [refused] deposit.depositor: wallet wallet-bob is not authorized to sign\n- [unassessed] withdraw.owner: no wallet binding in the scope\n\n## 3. Custody and vaults (declared)\n- vault-a:\n  - the vault authority is a program-derived address: only the program moves funds\n  - the mint can be paused, which blocks transfers in and out\n  - declared in the scope, not observed on chain\n- vault-b:\n  - the vault authority is a single wallet: whoever holds that key moves funds\n  - a permanent delegate can move funds out of this vault regardless of its authority\n  - a freeze authority can freeze this vault's token account\n  - confidential balances are unobservable; vault amounts are not covered\n  - declared in the scope, not observed on chain\n\n## 4. Issuer policy screen\n- [conforms] control-positive: every required extension is present and none prohibited is\n- [violates] control-negative: required TransferFeeConfig is missing\n- [violates] fee-delegate-confidential: prohibited PermanentDelegate is present\n- [violates] nontransferable-confidential: required TransferFeeConfig is missing\n- [conforms] three-extension: every required extension is present and none prohibited is\n- [unassessed] future-extension: FutureExtension is outside the supported inventory\n\n## 5. Extension interactions\n- [InitializationAccepted] control-positive (control: matched): initialization of this set was accepted on the pinned runtime; behavior across the extensions is not shown\n- [Prohibited] control-negative (control: matched): ScaledUiAmount with InterestBearingConfig: rejected by the pinned runtime (51)\n- [Prohibited] fee-delegate-confidential: TransferFeeConfig with ConfidentialTransferMint needs ConfidentialTransferFeeConfig; confidential-transfer extensions are not supported for behavior; their amounts are not covered\n- [Inconclusive] nontransferable-confidential: NonTransferable with ConfidentialTransferMint: the interface forbids it, the pinned ELF accepts it; confidential-transfer extensions are not supported for behavior; their amounts are not covered\n- [Untested] three-extension: no observation covers this combination of three or more extensions or these extensions\n- [Unassessed] future-extension: FutureExtension is not in the inventory; treated as untested\n\n## 6. Unassessed\n- initialize.authority: dynamic account, the IDL cannot resolve it\n- initialize.mint: dynamic account, the IDL cannot resolve it\n- deposit.depositor: dynamic account, the IDL cannot resolve it\n- deposit.vault: derivable only given account:mint\n- deposit.mint: dynamic account, the IDL cannot resolve it\n- withdraw.owner: dynamic account, the IDL cannot resolve it\n- withdraw.vault: derivable only given arg:id\n- deposit.depositor: wallet wallet-bob is not authorized to sign\n- withdraw.owner: no wallet binding in the scope\n- vault vault-b: confidential amounts are unobservable\n- policy for future-extension: FutureExtension not in the supported inventory\n- interaction nontransferable-confidential: Inconclusive\n- interaction three-extension: Untested\n- interaction future-extension: Unassessed\n\n## 7. Limits\n- Extension dispositions: tokenscope-framework docs/supported-extensions.md (X25 inventory 2026-12-16, X26 composition matrix), pinned Token-2022 ELF identity only\n- Initialization accepted is not behavior assured. No score and no coverage percentage is stated.\n- Custody readings come from the supplied declaration, not from chain data.\n"
+}

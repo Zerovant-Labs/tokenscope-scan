@@ -1,0 +1,78 @@
+{
+  "authentication": {
+    "observation_source": "unauthenticated: read through an operator-configured RPC endpoint, not signed by the chain source",
+    "sender": "hmac-sha256 over the body with a shared secret, checked by the receiver"
+  },
+  "content_sha256": "d7a51374fe501444058c8a7e6fe7a7d07bc188928d1e8d5c57d7366d278c772b",
+  "delivery_id": "sub-1:2",
+  "event": {
+    "address": "11111111111111111111111111111112",
+    "changed": [
+      "deploy_slot",
+      "elf_sha256"
+    ],
+    "cluster": "devnet",
+    "current": {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "configuration_scope": "accounts-v1:GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "e7c82475cdb589592027883976a9b40287d56d3539d4066b01fb03b7e0f8dffd"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 20
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "05cca4023cbe9788e6f467af0ceb318eb95baa818c40edd3795b45750a94e6ff"
+      },
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "observed_slot": 1003,
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+      }
+    },
+    "indeterminate": [],
+    "kind": "metadata_changed",
+    "observed_slot": 1003,
+    "previous": {
+      "address": "11111111111111111111111111111112",
+      "cluster": "devnet",
+      "configuration_scope": "accounts-v1:GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq",
+      "configuration_sha256": {
+        "state": "observed",
+        "value": "e7c82475cdb589592027883976a9b40287d56d3539d4066b01fb03b7e0f8dffd"
+      },
+      "deploy_slot": {
+        "state": "observed",
+        "value": 10
+      },
+      "elf_sha256": {
+        "state": "observed",
+        "value": "a40df7cbd3ee4e10b46fdac65948abfa07c5a55e9fa21cdd4910a558e1df1c5f"
+      },
+      "loader": {
+        "state": "observed",
+        "value": "BPFLoaderUpgradeab1e11111111111111111111111"
+      },
+      "observed_slot": 1001,
+      "upgrade_authority": {
+        "state": "observed",
+        "value": "US517G5965aydkZ46HS38QLi7UQiSojurfbQfKCELFx"
+      }
+    },
+    "report_freshness": "stale",
+    "retest": "requires_human_approval",
+    "sequence": 2,
+    "subscription": "sub-1"
+  },
+  "explanation": "Tracked metadata changed: deploy_slot, elf_sha256. Tracked metadata changed since the saved report. Retesting needs a person's approval.",
+  "retest_requires_human_approval": true,
+  "schema": "tokenscope-scan.monitor-event.v1"
+}

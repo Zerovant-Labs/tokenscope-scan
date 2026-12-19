@@ -8,6 +8,8 @@
 
 pub mod autoscan;
 pub mod classify;
+pub mod compat;
+pub mod delivery;
 pub mod id;
 pub mod idl;
 pub mod lifecycle;
