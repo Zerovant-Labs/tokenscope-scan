@@ -986,7 +986,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3806,7 +3806,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tokenscope-adapter"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=5804a996375b5ede850378764d79499537868176#5804a996375b5ede850378764d79499537868176"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=0b4c23dec4eca490a0fdba02321d731e3b56a616#0b4c23dec4eca490a0fdba02321d731e3b56a616"
 dependencies = [
  "serde",
  "serde_json",
@@ -3822,7 +3822,7 @@ dependencies = [
 [[package]]
 name = "tokenscope-executor"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=5804a996375b5ede850378764d79499537868176#5804a996375b5ede850378764d79499537868176"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=0b4c23dec4eca490a0fdba02321d731e3b56a616#0b4c23dec4eca490a0fdba02321d731e3b56a616"
 dependencies = [
  "log",
  "mollusk-svm",
@@ -3844,7 +3844,7 @@ dependencies = [
 [[package]]
 name = "tokenscope-model"
 version = "0.1.0"
-source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=5804a996375b5ede850378764d79499537868176#5804a996375b5ede850378764d79499537868176"
+source = "git+https://github.com/Zerovant-Labs/tokenscope-framework.git?rev=0b4c23dec4eca490a0fdba02321d731e3b56a616#0b4c23dec4eca490a0fdba02321d731e3b56a616"
 dependencies = [
  "serde",
  "serde_json",
