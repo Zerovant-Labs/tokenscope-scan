@@ -73,6 +73,8 @@ fn config(url: &str) -> HttpSinkConfig {
         max_attempts: 2,
         backoff: Duration::ZERO,
         timeout: Duration::from_secs(5),
+        allow_non_loopback: false,
+        ca_file: None,
     }
 }
 
@@ -470,10 +472,10 @@ fn transient_failures_are_retried_then_reported_and_only_loopback_urls_are_used(
     );
     assert_eq!(monitor.consumer_cursor("local"), Some(0));
 
-    // Off-machine and non-http targets are refused before any connection.
+    // Off-machine targets without an explicit allowance, plaintext off-machine, and non-http schemes are refused before any connection.
     for url in [
         "http://192.0.2.1:9/x",
-        "https://127.0.0.1:9/x",
+        "https://192.0.2.1:9/x",
         "http://example.com/x",
         "ftp://127.0.0.1/x",
     ] {

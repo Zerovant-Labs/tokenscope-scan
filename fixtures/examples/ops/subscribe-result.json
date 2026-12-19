@@ -1,0 +1,14 @@
+{
+  "action": "added",
+  "address": "11111111111111111111111111111112",
+  "cluster": "devnet",
+  "events": [],
+  "provenance": {
+    "delivery": "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+    "observation_source": "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+    "state_file": "local file, not signed"
+  },
+  "report_freshness": "current",
+  "schema": "tokenscope-scan.subscription-change.v1",
+  "subscription": "sub-1"
+}

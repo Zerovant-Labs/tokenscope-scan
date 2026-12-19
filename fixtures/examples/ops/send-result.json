@@ -1,0 +1,39 @@
+{
+  "delivery_state": {
+    "acknowledged": 5,
+    "consumer": "web",
+    "gap_recoveries": 0,
+    "highest_acknowledged": 5,
+    "in_flight": null,
+    "interrupted_runs": 0,
+    "last_failure": null,
+    "last_outcome": "complete",
+    "note": "An acknowledgement is counted once per delivery id however often it is replayed. In flight means a run was killed after sending and before recording the answer: the next run sends that event again and the receiver deduplicates it.",
+    "provenance": {
+      "delivery": "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+      "observation_source": "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+      "state_file": "local file, not signed"
+    },
+    "receiver": "http://127.0.0.1:PORT/v1/monitor/deliveries",
+    "receiver_last_sequence": 5,
+    "replayed_acknowledgements": 0,
+    "resent_after_interruption": 0,
+    "runs": 1,
+    "schema": "tokenscope-scan.delivery-state.v1"
+  },
+  "outcome": {
+    "delivered": 5,
+    "gaps_recovered": 0,
+    "state": "complete"
+  },
+  "provenance": {
+    "delivery": "sender authenticated to the receiver by HMAC-SHA256 over each body; this does not authenticate the observation",
+    "observation_source": "unauthenticated RPC observation: read through an operator-configured endpoint, not signed by the chain source",
+    "state_file": "local file, not signed"
+  },
+  "receiver": {
+    "loopback": true,
+    "url": "http://127.0.0.1:PORT/v1/monitor/deliveries"
+  },
+  "schema": "tokenscope-scan.send-result.v1"
+}

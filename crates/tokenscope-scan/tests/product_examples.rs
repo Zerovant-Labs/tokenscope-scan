@@ -197,3 +197,48 @@ fn the_local_delivery_script_prints_its_port_delivers_and_leaves_nothing_running
     // The receiver the script started is gone: nothing accepts connections on its port.
     assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
 }
+
+/// Expected outputs of the read-only operations on the monitor example. Set
+/// `TOKENSCOPE_REGEN_EXAMPLES=1` to rewrite them after a deliberate change.
+#[test]
+fn the_ops_examples_are_what_the_operations_produce_on_the_monitor_example() {
+    let monitor = dir("monitor");
+    let state = read(&monitor.join("state-four-subscriptions.json"));
+    let ledger = read(&monitor.join("retest-ledger.json"));
+    // The retest ledger is not a delivery ledger: status takes the delivery state only.
+    let subs = product::subscriptions_bytes(&state).unwrap();
+    let status = product::delivery_status_bytes(&state, None).unwrap();
+    let ops = dir("ops");
+    let cases = [
+        ("subscriptions.json", &subs.json),
+        ("delivery-status.json", &status.json),
+    ];
+    if std::env::var_os("TOKENSCOPE_REGEN_EXAMPLES").is_some() {
+        for (name, bytes) in &cases {
+            std::fs::write(ops.join(name), bytes).unwrap();
+        }
+    }
+    for (name, bytes) in cases {
+        assert_eq!(&read(&ops.join(name)), bytes, "{name}");
+    }
+    let listed: Value = serde_json::from_slice(&subs.json).unwrap();
+    assert_eq!(listed["subscriptions"].as_array().unwrap().len(), 4);
+    let states: Vec<_> = listed["subscriptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["report_freshness"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["current", "stale", "unknown", "stale"]);
+    assert!(
+        listed["subscriptions"][2]["never_observed"]
+            .as_bool()
+            .unwrap()
+    );
+    assert!(product::delivery_status_bytes(b"", None).is_err());
+    assert!(product::delivery_status_bytes(&state, Some(b"{}")).is_err());
+    assert!(product::subscriptions_bytes(&ledger).is_err());
+    // The file variants give the same documents.
+    let from_file = product::subscriptions(&monitor.join("state-four-subscriptions.json")).unwrap();
+    assert_eq!(from_file.json, subs.json);
+}

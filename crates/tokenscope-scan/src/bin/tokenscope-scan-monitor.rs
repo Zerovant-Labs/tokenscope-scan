@@ -26,7 +26,7 @@ use tokenscope_scan::{
     product,
 };
 
-const USAGE: &str = "usage:\n  tokenscope-scan-monitor deliver --state FILE --consumer NAME [--url URL] [--secret-file FILE] [--delivery-state FILE] [--attempts N] [--backoff-ms N]\n  tokenscope-scan-monitor delivery-state --delivery-state FILE [--json]\n  tokenscope-scan-monitor freshness --state FILE [--latest-slot N]\n  tokenscope-scan-monitor retest request --state FILE --ledger FILE --event SUBSCRIPTION:SEQUENCE\n  tokenscope-scan-monitor retest approve|decline --ledger FILE --id ID --by PERSON\nThe URL must be a loopback http URL; --url and --secret-file fall back to TOKENSCOPE_SCAN_MONITOR_URL and TOKENSCOPE_SCAN_MONITOR_SECRET_FILE. A retest is only ever recorded, never run.";
+const USAGE: &str = "usage:\n  tokenscope-scan-monitor deliver --state FILE --consumer NAME [--url URL] [--secret-file FILE] [--delivery-state FILE] [--ca-file FILE] [--allow-remote] [--attempts N] [--backoff-ms N]\n  tokenscope-scan-monitor delivery-state --delivery-state FILE [--json]\n  tokenscope-scan-monitor freshness --state FILE [--latest-slot N]\n  tokenscope-scan-monitor retest request --state FILE --ledger FILE --event SUBSCRIPTION:SEQUENCE\n  tokenscope-scan-monitor retest approve|decline --ledger FILE --id ID --by PERSON\nThe URL is a loopback http or https URL; a remote receiver needs https and --allow-remote (plaintext http is never sent off this machine), and --ca-file adds a CA to trust; --url and --secret-file fall back to TOKENSCOPE_SCAN_MONITOR_URL and TOKENSCOPE_SCAN_MONITOR_SECRET_FILE. A retest is only ever recorded, never run.";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -138,6 +138,10 @@ fn deliver(rest: &[String]) -> ExitCode {
                 .unwrap_or(200),
         ),
         timeout: Duration::from_secs(5),
+        allow_non_loopback: rest.iter().any(|a| a == "--allow-remote"),
+        ca_file: flag(rest, "--ca-file")
+            .or_else(|| std::env::var("TOKENSCOPE_SCAN_MONITOR_CA_FILE").ok())
+            .map(PathBuf::from),
     };
     let outcome = match durable::deliver_durable(&path, &ledger, &consumer, config, 3) {
         Ok(o) => o,
