@@ -272,7 +272,7 @@ pub struct HttpSinkConfig {
 }
 
 /// Why an event was not delivered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeliveryFailure {
     /// The URL is not an `http` loopback URL.
@@ -302,6 +302,10 @@ pub struct HttpSink {
     pub last_ack: Option<u64>,
     /// Events acknowledged by this sink, counting a resend after a gap again.
     pub acked: usize,
+    /// The receiver's `status` for the most recent acknowledged event: `accepted` or `duplicate`.
+    pub last_status: Option<String>,
+    /// Posts made for the most recent event, retries included.
+    pub last_attempts: u32,
 }
 
 impl HttpSink {
@@ -312,6 +316,8 @@ impl HttpSink {
             failure: None,
             last_ack: None,
             acked: 0,
+            last_status: None,
+            last_attempts: 0,
         }
     }
 }
@@ -375,6 +381,8 @@ fn post(target: &Target, config: &HttpSinkConfig, body: &[u8], id: &str) -> Opti
 impl EventSink for HttpSink {
     fn deliver(&mut self, event: &MonitorEvent) -> Result<(), SinkRefused> {
         self.failure = None;
+        self.last_status = None;
+        self.last_attempts = 0;
         let Some(target) = parse_loopback(&self.config.url) else {
             self.failure = Some(DeliveryFailure::NotLoopback);
             return Err(SinkRefused);
@@ -387,6 +395,7 @@ impl EventSink for HttpSink {
                 std::thread::sleep(wait);
                 wait = wait.saturating_mul(2);
             }
+            self.last_attempts = attempt + 1;
             let Some((status, response)) =
                 post(&target, &self.config, &body, &envelope.delivery_id)
             else {
@@ -396,6 +405,7 @@ impl EventSink for HttpSink {
             match (status, ack) {
                 (200, Some(ack)) if ack.last_sequence >= event.sequence => {
                     self.last_ack = Some(ack.last_sequence);
+                    self.last_status = Some(ack.status);
                     self.acked += 1;
                     return Ok(());
                 }
@@ -410,7 +420,9 @@ impl EventSink for HttpSink {
                     self.failure = Some(DeliveryFailure::Conflict);
                     return Err(SinkRefused);
                 }
-                (400 | 401 | 403, _) => {
+                // 404: no such subscription is registered there. 429: the receiver is refusing this
+                // source after bad signatures. Neither is cured by sending the same bytes again.
+                (400 | 401 | 403 | 404 | 429, _) => {
                     self.failure = Some(DeliveryFailure::Rejected { status });
                     return Err(SinkRefused);
                 }

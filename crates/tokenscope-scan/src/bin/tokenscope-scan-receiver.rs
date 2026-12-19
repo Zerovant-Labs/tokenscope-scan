@@ -2,7 +2,10 @@
 //! demos. It listens on loopback only, checks the HMAC signature, acknowledges with the last
 //! sequence it holds and keeps its state in a file so a restart loses nothing.
 //!
-//! `tokenscope-scan-receiver --listen 127.0.0.1:PORT --secret-file FILE --state FILE [--max-requests N]`
+//! `tokenscope-scan-receiver --listen 127.0.0.1:PORT --secret-file FILE --state FILE [--max-requests N] [--delay-ms N]`
+//!
+//! `--delay-ms` waits after the state is saved and before the answer is sent, so a test can kill
+//! a sender while the receiver holds an event the sender has not yet seen acknowledged.
 //!
 //! It prints `listening ADDR` once bound. Port 0 picks a free port. Exit 2 is a usage error.
 
@@ -15,7 +18,7 @@ use std::{
 
 use tokenscope_scan::delivery::{MAX_BODY_BYTES, ReceiverState, SIGNATURE_HEADER, read_secret};
 
-const USAGE: &str = "usage: tokenscope-scan-receiver --listen 127.0.0.1:PORT --secret-file FILE --state FILE [--max-requests N]\nListens on loopback only.";
+const USAGE: &str = "usage: tokenscope-scan-receiver --listen 127.0.0.1:PORT --secret-file FILE --state FILE [--max-requests N] [--delay-ms N]\nListens on loopback only.";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
@@ -39,6 +42,11 @@ fn main() -> ExitCode {
         return usage("--listen, --secret-file and --state are required");
     };
     let max: Option<u64> = flag(&args, "--max-requests").and_then(|v| v.parse().ok());
+    let delay = std::time::Duration::from_millis(
+        flag(&args, "--delay-ms")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+    );
     let secret = match read_secret(&PathBuf::from(&secret_path)) {
         Ok(s) => s,
         Err(e) => return usage(&e.to_string()),
@@ -124,6 +132,7 @@ fn main() -> ExitCode {
                 }
             }
         };
+        std::thread::sleep(delay);
         let payload = serde_json::to_vec(&ack).unwrap_or_default();
         let _ = write!(
             stream,

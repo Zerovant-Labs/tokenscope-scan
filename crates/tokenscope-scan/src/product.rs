@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::{Monitor, ScanReport, compat, delivery, lifecycle, pilot, provenance};
+use crate::{Monitor, ScanReport, compat, delivery, durable, lifecycle, pilot, provenance};
 
 /// One rendered result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,5 +152,20 @@ pub fn retest_ledger(ledger_json: &[u8]) -> Result<ProductOutput, ProductError> 
         schema: delivery::RETEST_SCHEMA,
         json: ledger.to_json(),
         text: ledger.render(),
+    })
+}
+
+/// The persistent delivery state of one consumer. Schema [`durable::DELIVERY_STATE_SCHEMA`].
+/// Shows acknowledged deliveries (each counted once however often replayed), runs found killed,
+/// the delivery in flight if any, and what is and is not authenticated.
+pub fn delivery_state(ledger: &Path) -> Result<ProductOutput, ProductError> {
+    // A missing ledger is an error, not an empty "nothing is pending" result.
+    let bytes = std::fs::read(ledger).map_err(input)?;
+    let state = durable::DeliveryLedger::from_json(&bytes).map_err(input)?;
+    let report = state.report();
+    Ok(ProductOutput {
+        schema: durable::DELIVERY_STATE_SCHEMA,
+        json: report.to_json(),
+        text: report.render(),
     })
 }

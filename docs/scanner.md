@@ -734,14 +734,83 @@ cursors and `Monitor::deliver` are unchanged; delivery to a receiver is added on
   advancing. Outcomes: `complete`, `stopped`, `unrecoverable`.
 * **Persistence.** Monitor state keeps subscriptions, history and cursors as before. The receiver
   state (`last_sequence`, seen ids and digests) is a JSON file written before acknowledging.
-* **Commands.** `tokenscope-scan-monitor deliver|freshness|retest` and a minimal conformance
-  receiver `tokenscope-scan-receiver` (loopback only). `deliver` exits 0 complete, 6 stopped or
-  unrecoverable. `freshness` (`tokenscope-scan.monitor-freshness.v1`) reports per subscription the
-  report freshness, the last observed slot and slots since it at a caller-given finalized slot,
-  and `never_observed`: an unobserved subscription is unknown, never current.
+* **Commands.** `tokenscope-scan-monitor deliver|delivery-state|freshness|retest` and a minimal
+  conformance receiver `tokenscope-scan-receiver` (loopback only). `deliver` exits 0 complete, 6
+  stopped or unrecoverable, 2 for a usage error or a ledger another process holds. `freshness`
+  (`tokenscope-scan.monitor-freshness.v1`) reports per subscription the report freshness, the last
+  observed slot and slots since it at a caller-given finalized slot, and `never_observed`: an
+  unobserved subscription is unknown, never current.
 * **Retests.** `RetestLedger` (`tokenscope-scan.retest-requests.v1`) records a request per event
   that left a report stale or unknown; only a named person can approve or decline, and approval
   is recorded as `approved_not_run`. Scan never runs a retest.
+
+### Sending to the Web receiver (`POST /v1/monitor/deliveries`)
+
+The sender speaks the contract in `tokenscope-web` `services/customer-api/contract.md`: the body is
+the envelope above, `X-TokenScope-Signature: sha256=<HMAC-SHA256 of the exact body bytes>`, and the
+answer is the acknowledgement `{status, last_sequence, reason?}`. Web's refusals are handled as
+follows: 401 (signature), 400 (malformed or mismatched), 404 (no such subscription registered
+for this id) and 429 (too many refused deliveries) stop the run as `rejected` and are not retried;
+409 is a `conflict`; 202 is a `gap` and rewinds to the receiver's last sequence; 503 (the receiver
+has no secret configured) and connection failures are retried, then `unavailable`.
+Register the subscription id (`sub-1` in the synthetic fixture) in Web for an engagement before
+delivering; an unregistered id is answered 404.
+
+Configuration, all local and synthetic:
+
+| Setting | Flag | Environment variable |
+|---|---|---|
+| Receiver URL, a loopback `http` URL | `--url` | `TOKENSCOPE_SCAN_MONITOR_URL` |
+| Shared secret file, at least 32 bytes after trimming, owner-only (`chmod 600`) | `--secret-file` | `TOKENSCOPE_SCAN_MONITOR_SECRET_FILE` |
+| Consumer name (the cursor in the monitor state) | `--consumer` | none |
+| Delivery state file | `--delivery-state` | none; default `<state>.<consumer>.delivery.json` |
+
+The secret is only ever read from the file; no flag or variable carries its value, and the file path
+is the only thing that can show in a process list. Web reads the same file through
+`CUSTOMER_API_MONITOR_SECRET_FILE`, so both sides point at one local file or at two copies of it.
+A local-only example, with the synthetic secret that ships in the repository:
+
+```sh
+cargo build -p tokenscope-scan --bins
+cp fixtures/monitoring/synthetic-secret.txt /tmp/scan-monitor-secret && chmod 600 /tmp/scan-monitor-secret
+cp fixtures/monitoring/state.json /tmp/scan-monitor-state.json
+# Web side: CUSTOMER_API_MONITOR_SECRET_FILE=/tmp/scan-monitor-secret, listening on 127.0.0.1:PORT
+TOKENSCOPE_SCAN_MONITOR_URL=http://127.0.0.1:PORT/v1/monitor/deliveries \
+TOKENSCOPE_SCAN_MONITOR_SECRET_FILE=/tmp/scan-monitor-secret \
+  target/debug/tokenscope-scan-monitor deliver --state /tmp/scan-monitor-state.json --consumer web-local
+target/debug/tokenscope-scan-monitor delivery-state --delivery-state /tmp/scan-monitor-state.json.web-local.delivery.json
+```
+
+Use a real secret only in a deployment that is not part of this repository. Nothing here connects
+beyond loopback, reads a network credential or runs a scan.
+
+### Interruption and recovery
+
+`deliver` delivers one event at a time and saves after each: the delivery state records the event
+as in flight before any byte is sent; after the acknowledgement it records the acknowledgement,
+then moves the monitor cursor and saves it. A process killed at any point leaves a state the next
+run resumes from; at worst one event is sent again, the receiver answers `duplicate`, and it is
+counted once.
+
+* **Idempotent acknowledgements.** The delivery state (`tokenscope-scan.delivery-state.v1`) keys
+  each acknowledgement by `delivery_id` and checks `content_sha256`. A replay (a lost cursor, a
+  restore, a kill between the two saves) never raises the acknowledged count; it adds to
+  `replayed_acknowledgements`. A different body under an acknowledged id is a conflict. The
+  receiver side already deduplicates the same way, and a sequence it holds is never stored twice.
+* **Killed runs.** An event still in flight at the start of a run means the last run died after
+  starting to send. The run counts it in `interrupted_runs`, and the delivery it resends is marked
+  `resent_after_interruption`. A run that stopped on a refusal (`stopped`) is not an interruption.
+* **One process at a time.** An advisory lock beside the state file refuses a second sender (exit
+  2). The operating system releases it when a process dies, so a killed sender never leaves a stale
+  lock.
+* **Provenance.** `delivery-state` (and `tokenscope_scan::product::delivery_state`) states what is
+  and is not authenticated: the observation is an unauthenticated RPC read, the delivery
+  authenticates only the sender to the receiver, and the local state files are unsigned. It
+  contains no secret.
+* **Tests.** `tests/durable_delivery.rs` runs the real `tokenscope-scan-monitor` and
+  `tokenscope-scan-receiver` processes and kills them mid-delivery (the receiver's `--delay-ms`
+  holds its answer after saving, so the kill lands between the receiver holding an event and the
+  sender recording it).
 
 Sample envelope: `fixtures/monitoring/event-envelope.json`; synthetic state and secret:
 `fixtures/monitoring/state.json`, `synthetic-secret.txt`.
@@ -751,7 +820,9 @@ Sample envelope: `fixtures/monitoring/event-envelope.json`; synthetic state and 
 `tokenscope_scan::product` takes saved inputs and returns `ProductOutput {schema, json, text}`, so
 a CLI, TUI or report need not duplicate parsing or rules: `pilot_report`, `lifecycle_history`,
 `lifecycle_compare` (`tokenscope-scan.assessment-comparison.v1`), `verify_signed`
-(`tokenscope-scan.verification.v1`), `compat_report`, `monitor_freshness` and `retest_ledger`.
+(`tokenscope-scan.verification.v1`), `compat_report`, `monitor_freshness`, `retest_ledger` and `delivery_state`
+(`tokenscope-scan.delivery-state.v1`, the persistent delivery state with its text and JSON
+renderers).
 Refusals (input not marked synthetic) and unreadable input are errors, never empty results; a
 rejected or unsigned document is a `verify_signed` result. Freshness and delivery-outcome
 documents (`tokenscope-scan.delivery-outcome.v1`) carry `provenance`: the chain observation is an
