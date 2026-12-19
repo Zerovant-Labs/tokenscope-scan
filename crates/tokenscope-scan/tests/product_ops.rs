@@ -208,7 +208,7 @@ fn send_delivers_once_reports_the_state_and_never_prints_the_secret() {
 }
 
 #[test]
-fn send_refuses_a_receiver_that_is_not_loopback_unless_allowed_and_never_https() {
+fn send_refuses_a_receiver_that_is_not_loopback_unless_allowed_and_other_schemes() {
     let dir = Dir::new("send-refusals");
     let secret = secret_file(&dir);
     let (state, ledger) = (dir.path("monitor.json"), dir.path("delivery.json"));
@@ -216,13 +216,14 @@ fn send_refuses_a_receiver_that_is_not_loopback_unless_allowed_and_never_https()
 
     assert_eq!(receiver_is_loopback("http://127.0.0.1:9/x"), Some(true));
     assert_eq!(receiver_is_loopback("http://192.0.2.1:9/x"), Some(false));
-    assert_eq!(receiver_is_loopback("https://127.0.0.1:9/x"), None);
+    assert_eq!(receiver_is_loopback("https://127.0.0.1:9/x"), Some(true));
+    assert_eq!(receiver_is_loopback("ftp://127.0.0.1:9/x"), None);
 
     let remote = SendRequest::new(&state, &ledger, "c", "http://192.0.2.1:9/x", &secret);
     let refused = product::send(&remote).unwrap_err();
-    assert!(matches!(refused, ProductError::Refused(m) if m.contains("not a loopback")));
-    let tls = SendRequest::new(&state, &ledger, "c", "https://127.0.0.1:9/x", &secret);
-    assert!(matches!(product::send(&tls), Err(ProductError::Refused(_))));
+    assert!(matches!(refused, ProductError::Refused(m) if m.contains("plaintext http")));
+    let ftp = SendRequest::new(&state, &ledger, "c", "ftp://127.0.0.1:9/x", &secret);
+    assert!(matches!(product::send(&ftp), Err(ProductError::Refused(_))));
     assert!(!ledger.exists(), "a refused send writes nothing");
 
     let short = dir.path("short");

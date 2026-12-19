@@ -497,6 +497,7 @@ fn the_webservers_refusals_are_not_retried() {
             backoff: Duration::ZERO,
             timeout: Duration::from_secs(2),
             allow_non_loopback: false,
+            ca_file: None,
         });
         assert!(sink.deliver(&event).is_err());
         assert_eq!(sink.failure, Some(DeliveryFailure::Rejected { status }));
@@ -516,6 +517,7 @@ fn a_chunked_acknowledgement_is_read_and_a_truncated_one_is_retried() {
         backoff: Duration::ZERO,
         timeout: Duration::from_secs(2),
         allow_non_loopback: false,
+        ca_file: None,
     };
     let (url, served) = fixed_server(200, r#"{"status":"accepted","last_sequence":1}"#, true);
     let mut sink = HttpSink::new(config(url));

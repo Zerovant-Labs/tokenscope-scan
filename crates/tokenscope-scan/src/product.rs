@@ -266,13 +266,17 @@ pub struct SendRequest<'a> {
     pub delivery_state: &'a Path,
     /// The consumer name whose cursor tracks what was delivered.
     pub consumer: &'a str,
-    /// The receiver, `http://HOST:PORT/PATH`. Loopback unless `allow_non_loopback`.
+    /// The receiver, `http(s)://HOST:PORT/PATH`. Plaintext `http` only to a loopback host; any
+    /// other receiver needs `https` and `allow_non_loopback`.
     pub url: &'a str,
     /// File holding the shared secret (at least 32 bytes after trimming). Never printed.
     pub secret_file: &'a Path,
-    /// Permit a receiver that is not loopback. Off by default. TLS is not supported, so a
-    /// remote receiver gets the signed but unencrypted event contents.
+    /// Permit an `https` receiver that is not loopback. Off by default. It never permits
+    /// plaintext `http` to a non-loopback host.
     pub allow_non_loopback: bool,
+    /// A PEM file of extra CA certificates to trust, for a private receiver. The web PKI roots
+    /// stay trusted. Certificate and hostname validation cannot be turned off.
+    pub ca_file: Option<&'a Path>,
     /// Tries per event for transient failures.
     pub max_attempts: u32,
     /// Wait before the first retry; doubled each time.
@@ -295,6 +299,7 @@ impl<'a> SendRequest<'a> {
             url,
             secret_file,
             allow_non_loopback: false,
+            ca_file: None,
             max_attempts: 3,
             backoff: Duration::from_millis(200),
         }
@@ -304,12 +309,14 @@ impl<'a> SendRequest<'a> {
 /// Deliver the events the consumer has not been sent to the configured receiver. Schema
 /// [`SEND_SCHEMA`]. The delivery is the durable one: it saves after every acknowledgement, so a
 /// killed run resumes, and each delivery id is counted once. A stopped run is a result
-/// (`outcome.state`), not an error. Refuses a non-loopback receiver unless
-/// `allow_non_loopback` is set, and any URL that is not `http`.
+/// (`outcome.state`), not an error. A receiver that is not loopback needs `https` and
+/// `allow_non_loopback`; plaintext `http` to such a host is always refused. A certificate that
+/// does not validate (untrusted, wrong hostname, expired) stops the run with `failure.kind` `tls`
+/// and is not retried.
 pub fn send(request: &SendRequest) -> Result<ProductOutput, ProductError> {
-    if !request.url.starts_with("http://") {
+    if !request.url.starts_with("http://") && !request.url.starts_with("https://") {
         return Err(refused(
-            "only http receivers are supported (there is no TLS); use a loopback receiver",
+            "the receiver URL must start with http:// or https://",
         ));
     }
     // The URL is printed and saved in the delivery state, so it carries no credentials or query.
@@ -322,6 +329,11 @@ pub fn send(request: &SendRequest) -> Result<ProductOutput, ProductError> {
         Some(loopback) => loopback,
         None => return Err(input("the receiver URL is not a usable http URL")),
     };
+    if !loopback && !request.url.starts_with("https://") {
+        return Err(refused(
+            "plaintext http is only allowed to a loopback receiver; a remote receiver needs https",
+        ));
+    }
     if !loopback && !request.allow_non_loopback {
         return Err(refused(
             "the receiver is not a loopback address; set allow_non_loopback to send there",
@@ -338,6 +350,7 @@ pub fn send(request: &SendRequest) -> Result<ProductOutput, ProductError> {
         backoff: request.backoff,
         timeout: Duration::from_secs(5),
         allow_non_loopback: request.allow_non_loopback,
+        ca_file: request.ca_file.map(Path::to_path_buf),
     };
     let outcome = durable::deliver_durable(
         request.monitor_state,
@@ -380,7 +393,8 @@ pub fn send(request: &SendRequest) -> Result<ProductOutput, ProductError> {
     let remote = if loopback {
         String::new()
     } else {
-        "\nThis receiver is not loopback: the body was signed but sent without encryption.".into()
+        "\nThis receiver is not loopback: it was reached over TLS with a validated certificate."
+            .into()
     };
     let text = format!(
         "# Send\n\n- receiver {}\n- {headline}{remote}\n\n{}",

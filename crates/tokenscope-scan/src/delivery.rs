@@ -270,17 +270,27 @@ pub struct HttpSinkConfig {
     pub backoff: Duration,
     /// Connect, write and read timeout.
     pub timeout: Duration,
-    /// Allow an `http` URL whose host is not loopback. Off by default. The body is signed but not
-    /// encrypted, and TLS is not supported, so this sends event contents in the clear.
+    /// Allow an `https` URL whose host is not loopback. Off by default. It never permits
+    /// plaintext `http` to such a host: a remote receiver must use TLS.
     pub allow_non_loopback: bool,
+    /// A PEM file of extra CA certificates to trust, for a private receiver. The web PKI roots
+    /// stay trusted; certificate and hostname validation cannot be turned off.
+    pub ca_file: Option<std::path::PathBuf>,
 }
 
 /// Why an event was not delivered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DeliveryFailure {
-    /// The URL is not an `http` loopback URL.
+    /// The URL is not usable here: not `http` or `https`, or a receiver that is not loopback
+    /// without `https` and `allow_non_loopback`.
     NotLoopback,
+    /// The TLS handshake failed (untrusted certificate, wrong hostname, expired, a bad CA file).
+    /// Sending the same bytes again cannot help, so it is not retried.
+    Tls {
+        /// What the TLS library reported. Contains no secret.
+        reason: String,
+    },
     /// The receiver is missing events before this one.
     Gap {
         /// Highest sequence the receiver holds.
@@ -310,6 +320,7 @@ pub struct HttpSink {
     pub last_status: Option<String>,
     /// Posts made for the most recent event, retries included.
     pub last_attempts: u32,
+    tls: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
 impl HttpSink {
@@ -322,28 +333,36 @@ impl HttpSink {
             acked: 0,
             last_status: None,
             last_attempts: 0,
+            tls: None,
         }
     }
 }
 
 struct Target {
-    addr: SocketAddr,
+    /// Every address the host resolved to, in resolver order.
+    addrs: Vec<SocketAddr>,
+    /// `host:port` as written, for the `Host` header.
     host: String,
+    /// The host alone, for certificate validation.
+    server_name: String,
     path: String,
+    https: bool,
+    /// Every resolved address is loopback.
+    loopback: bool,
 }
 
-/// Whether `url` is an `http` URL that resolves only to loopback addresses: `Some(true)`; one
-/// that resolves somewhere else: `Some(false)`; one that is not a usable `http` URL: `None`.
+/// Whether `url` is an `http` or `https` URL that resolves only to loopback addresses:
+/// `Some(true)`; one that resolves somewhere else: `Some(false)`; anything else: `None`.
 pub fn receiver_is_loopback(url: &str) -> Option<bool> {
-    match (parse_target(url, true), parse_target(url, false)) {
-        (None, _) => None,
-        (Some(_), Some(_)) => Some(true),
-        (Some(_), None) => Some(false),
-    }
+    parse_target(url).map(|target| target.loopback)
 }
 
-fn parse_target(url: &str, allow_non_loopback: bool) -> Option<Target> {
-    let rest = url.strip_prefix("http://")?;
+fn parse_target(url: &str) -> Option<Target> {
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (true, rest),
+        (None, Some(rest)) => (false, rest),
+        (None, None) => return None,
+    };
     let (authority, path) = rest.split_once('/').map_or((rest, "/"), |(a, p)| (a, p));
     let path = if path == "/" {
         "/".to_owned()
@@ -351,21 +370,97 @@ fn parse_target(url: &str, allow_non_loopback: bool) -> Option<Target> {
         format!("/{path}")
     };
     let addr = authority.to_socket_addrs().ok()?.collect::<Vec<_>>();
-    // Every resolved address must be loopback: no name can send an event off this machine.
-    if addr.is_empty() || (!allow_non_loopback && !addr.iter().all(|a| a.ip().is_loopback())) {
+    if addr.is_empty() {
         return None;
     }
+    let server_name = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host)
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
     Some(Target {
-        addr: addr[0],
+        loopback: addr.iter().all(|a| a.ip().is_loopback()),
+        addrs: addr,
         host: authority.to_owned(),
+        server_name,
         path,
+        https,
+        // Every resolved address must be loopback: no name can send an event off this machine.
     })
 }
 
-fn post(target: &Target, config: &HttpSinkConfig, body: &[u8], id: &str) -> Option<(u16, Vec<u8>)> {
-    let mut stream = TcpStream::connect_timeout(&target.addr, config.timeout).ok()?;
-    stream.set_read_timeout(Some(config.timeout)).ok()?;
-    stream.set_write_timeout(Some(config.timeout)).ok()?;
+/// A TLS client configuration: the web PKI roots, plus the CA certificates in `ca_file`. There is
+/// no way to switch certificate or hostname validation off.
+fn tls_config(ca_file: Option<&Path>) -> Result<std::sync::Arc<rustls::ClientConfig>, String> {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = ca_file {
+        let pem = std::fs::read(path).map_err(|e| format!("CA file {}: {e}", path.display()))?;
+        let mut added = 0;
+        for cert in CertificateDer::pem_slice_iter(&pem) {
+            let cert = cert.map_err(|e| format!("CA file {}: {e}", path.display()))?;
+            roots
+                .add(cert)
+                .map_err(|e| format!("CA file {}: {e}", path.display()))?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err(format!("CA file {} holds no certificate", path.display()));
+        }
+    }
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(std::sync::Arc::new(config))
+}
+
+enum PostFailure {
+    /// Connection, timeout or a response that cannot be read: worth another try.
+    Transport,
+    /// The TLS handshake was refused: another try cannot help.
+    Tls(String),
+}
+
+fn read_response(stream: &mut dyn Read) -> Option<Vec<u8>> {
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while raw.len() < MAX_BODY_BYTES + 8192 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            // A peer that closes without a TLS close_notify after answering: use what arrived. A
+            // truncated acknowledgement fails to parse and is retried.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => break,
+            Err(_) => return None,
+        }
+    }
+    Some(raw)
+}
+
+fn post(
+    target: &Target,
+    config: &HttpSinkConfig,
+    tls: Option<&std::sync::Arc<rustls::ClientConfig>>,
+    body: &[u8],
+    id: &str,
+) -> Result<(u16, Vec<u8>), PostFailure> {
+    let transport = |_| PostFailure::Transport;
+    // A name such as `localhost` may resolve to several addresses; use the first that answers.
+    let mut tcp = target
+        .addrs
+        .iter()
+        .find_map(|addr| TcpStream::connect_timeout(addr, config.timeout).ok())
+        .ok_or(PostFailure::Transport)?;
+    tcp.set_read_timeout(Some(config.timeout))
+        .map_err(transport)?;
+    tcp.set_write_timeout(Some(config.timeout))
+        .map_err(transport)?;
     let head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{SIGNATURE_HEADER}: {}\r\n{DELIVERY_HEADER}: {id}\r\nConnection: close\r\n\r\n",
         target.path,
@@ -373,13 +468,36 @@ fn post(target: &Target, config: &HttpSinkConfig, body: &[u8], id: &str) -> Opti
         body.len(),
         sign_body(&config.secret, body),
     );
-    stream.write_all(head.as_bytes()).ok()?;
-    stream.write_all(body).ok()?;
-    let mut raw = Vec::new();
-    stream
-        .take(MAX_BODY_BYTES as u64 + 8192)
-        .read_to_end(&mut raw)
-        .ok()?;
+    let raw = if let Some(tls) = tls.filter(|_| target.https) {
+        let name = rustls::pki_types::ServerName::try_from(target.server_name.clone())
+            .map_err(|e| PostFailure::Tls(e.to_string()))?;
+        let mut conn = rustls::ClientConnection::new(tls.clone(), name)
+            .map_err(|e| PostFailure::Tls(e.to_string()))?;
+        while conn.is_handshaking() {
+            if let Err(e) = conn.complete_io(&mut tcp) {
+                return Err(
+                    match e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+                        Some(tls_error) => PostFailure::Tls(tls_error.to_string()),
+                        None => PostFailure::Transport,
+                    },
+                );
+            }
+        }
+        let mut stream = rustls::StreamOwned::new(conn, tcp);
+        stream.write_all(head.as_bytes()).map_err(transport)?;
+        stream.write_all(body).map_err(transport)?;
+        stream.flush().map_err(transport)?;
+        read_response(&mut stream)
+    } else {
+        tcp.write_all(head.as_bytes()).map_err(transport)?;
+        tcp.write_all(body).map_err(transport)?;
+        read_response(&mut tcp)
+    }
+    .ok_or(PostFailure::Transport)?;
+    parse_response(&raw).ok_or(PostFailure::Transport)
+}
+
+fn parse_response(raw: &[u8]) -> Option<(u16, Vec<u8>)> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&raw[..split]).ok()?;
     let status: u16 = head
@@ -430,10 +548,23 @@ impl EventSink for HttpSink {
         self.failure = None;
         self.last_status = None;
         self.last_attempts = 0;
-        let Some(target) = parse_target(&self.config.url, self.config.allow_non_loopback) else {
+        let allowed = parse_target(&self.config.url).filter(|t| {
+            // Plaintext only to loopback; a remote receiver needs TLS and an explicit allowance.
+            t.loopback || (t.https && self.config.allow_non_loopback)
+        });
+        let Some(target) = allowed else {
             self.failure = Some(DeliveryFailure::NotLoopback);
             return Err(SinkRefused);
         };
+        if target.https && self.tls.is_none() {
+            match tls_config(self.config.ca_file.as_deref()) {
+                Ok(config) => self.tls = Some(config),
+                Err(reason) => {
+                    self.failure = Some(DeliveryFailure::Tls { reason });
+                    return Err(SinkRefused);
+                }
+            }
+        }
         let envelope = EventEnvelope::new(event);
         let body = envelope.body();
         let mut wait = self.config.backoff;
@@ -443,10 +574,19 @@ impl EventSink for HttpSink {
                 wait = wait.saturating_mul(2);
             }
             self.last_attempts = attempt + 1;
-            let Some((status, response)) =
-                post(&target, &self.config, &body, &envelope.delivery_id)
-            else {
-                continue;
+            let (status, response) = match post(
+                &target,
+                &self.config,
+                self.tls.as_ref(),
+                &body,
+                &envelope.delivery_id,
+            ) {
+                Ok(answer) => answer,
+                Err(PostFailure::Transport) => continue,
+                Err(PostFailure::Tls(reason)) => {
+                    self.failure = Some(DeliveryFailure::Tls { reason });
+                    return Err(SinkRefused);
+                }
             };
             let ack: Option<Ack> = serde_json::from_slice(&response).ok();
             match (status, ack) {
