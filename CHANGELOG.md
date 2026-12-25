@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `r3::eligibility`: plan and run the PROPERTY-1 properties that are eligible on a TARGET-1
+  target (`tokenscope.scan-assessment.v1`), with every omission, its reason and its source. Existing
+  documents and commands are unchanged. See [the guide](docs/r3/s04.md).
 - Add `r3::declarations`: decode Anchor and Codama IDL files into TARGET-1 declarations. Targets with an
   `anchor_idl` or `codama_idl` origin now resolve when they match the file, and were refused before.
   See [the guide](docs/r3/s03.md).

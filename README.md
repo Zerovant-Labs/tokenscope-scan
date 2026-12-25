@@ -49,6 +49,10 @@ cannot express is listed as omitted with a reason. Native and Pinocchio programs
 declaration. There is no command yet. [Setup, example and limits](docs/r3/s03.md) and
 [changes](CHANGELOG.md).
 
+`r3::eligibility::assess` runs the PROPERTY-1 properties that a target and a backend can supply
+evidence for. Each other property has a reason and a source, and there is no score without a
+comparison. There is no command yet. [Setup, example and limits](docs/r3/s04.md).
+
 ## R3 / Transactions and reference
 
 `r3::hydration::capture` reads named accounts, their owner programs and ProgramData with one
