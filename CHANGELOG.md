@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `r3::declarations`: decode Anchor and Codama IDL files into TARGET-1 declarations. Targets with an
+  `anchor_idl` or `codama_idl` origin now resolve when they match the file, and were refused before.
+  See [the guide](docs/r3/s03.md).
 - Add `r3::hydration`: a bounded capture of finalized accounts (`tokenscope.snapshot.v1`) with its
   limitations, and the TARGET-1 setup made from it. Existing documents and commands are unchanged.
   See [the guide](docs/r3/s02.md).

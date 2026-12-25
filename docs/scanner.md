@@ -7,6 +7,7 @@
 | [`ProgramProfile`](../crates/tokenscope-scan/src/lib.rs) | Loaded bytecode metadata, upgrade state, Token-2022 and SPL references, and local SVM load status. |
 | [`AutoscanReport`](../crates/tokenscope-scan/src/autoscan.rs) | Comparison results, applicability evidence, and limits of recognized layouts and IDLs. |
 | [`target_manifest`](../crates/tokenscope-scan/src/product.rs) | Check a local TARGET-1 description and return its manifest, without network access or execution. [Guide](r3/s01.md). |
+| [`r3::declarations::decode`](../crates/tokenscope-scan/src/r3/declarations.rs) | Decode an Anchor or Codama IDL file into a TARGET-1 declaration, with omissions. No network access or execution. [Guide](r3/s03.md). |
 
 The scanner recognizes legacy and upgradeable program loaders and loader-v4
 accounts. Program hashes cover the executable bytes with trailing padding

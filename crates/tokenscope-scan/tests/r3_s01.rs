@@ -320,12 +320,13 @@ fn symbolic_links_never_lead_out_of_the_target_directory() {
 }
 
 #[test]
-fn an_idl_origin_is_not_vouched_for_without_a_decoder() {
+fn an_idl_origin_is_not_vouched_for_without_a_readable_idl() {
     let mut spec = parse(VALID)["cases"]["complete"]["spec"].clone();
     let dir = Dir::with_files("idl");
     spec["declaration"]["origin"] = json!({"anchor_idl": spec["artifact"]});
     conforms(&spec, &parse(SCHEMA), &parse(SCHEMA)).unwrap();
-    assert_eq!(dir.resolve(&spec).unwrap_err().code(), "unsupported");
+    // The file is the executable, not an IDL.
+    assert_eq!(dir.resolve(&spec).unwrap_err().code(), "malformed");
 }
 
 #[test]

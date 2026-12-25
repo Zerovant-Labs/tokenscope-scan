@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use solana_pubkey::Pubkey;
 use tokenscope_model::evidence_view::Evidence;
 
+use super::declarations;
 use crate::{
     classify::{
         BPF_LOADER_1, BPF_LOADER_2, BPF_LOADER_UPGRADEABLE, LOADER_V4, NATIVE_LOADER,
@@ -651,7 +652,7 @@ fn is_text(text: &str) -> bool {
     (1..=MAX_TEXT).contains(&text.len()) && text.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
 }
 
-fn key(text: &str) -> Option<[u8; 32]> {
+pub(super) fn key(text: &str) -> Option<[u8; 32]> {
     if text.len() > 44 {
         return None;
     }
@@ -659,7 +660,7 @@ fn key(text: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
-fn unhex(text: &str) -> Option<Vec<u8>> {
+pub(super) fn unhex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !is_hex(text, text.len()) {
         return None;
     }
@@ -854,7 +855,7 @@ impl InstructionDecl {
 }
 
 impl Declaration {
-    fn check(&self, program: &str) -> Checked {
+    pub(super) fn check(&self, program: &str) -> Checked {
         agree(
             self.program_id == program,
             "declaration.program_id",
@@ -1333,21 +1334,29 @@ pub fn resolve(spec: &Path) -> Checked<ResolvedTarget> {
 /// Resolve spec bytes whose files are below `root`.
 pub fn resolve_in(spec_json: &[u8], root: &Path) -> Checked<ResolvedTarget> {
     let spec = TargetSpec::from_json(spec_json)?;
-    if let Some(Origin::AnchorIdl(_) | Origin::CodamaIdl(_)) =
-        spec.declaration.as_ref().map(|d| &d.origin)
-    {
-        // Accepting the instructions without decoding the IDL would vouch for an unchecked claim.
-        return Err(TargetError::Unsupported {
-            field: "declaration.origin".into(),
-            reason: "no IDL decoder is available, use a manual declaration",
-        });
-    }
     let program = &spec.program.id;
     let mut files = Files {
         root,
         left: MAX_TOTAL_BYTES,
     };
     let mut limitations = Vec::new();
+    if let Some(declaration) = &spec.declaration
+        && let Origin::AnchorIdl(file) | Origin::CodamaIdl(file) = &declaration.origin
+    {
+        // The declared instructions count only if they are what the named file decodes to.
+        let idl = files.read(file, "declaration.origin")?;
+        let decoded = declarations::decode(declaration.origin.clone(), &idl, program)?;
+        agree(
+            decoded == *declaration,
+            "declaration",
+            "it differs from what the IDL file decodes to",
+        )?;
+        limitations.push("The IDL file is not shown to describe the executable.".into());
+        if matches!(declaration.origin, Origin::CodamaIdl(_)) {
+            limitations
+                .push("A Codama default is read as the required address or derivation.".into());
+        }
+    }
     let mut blobs = BTreeMap::new();
     let mut store = |digest: &str, bytes: Vec<u8>| {
         let blob = format!("sha256:{digest}");
@@ -1431,6 +1440,13 @@ pub fn resolve_in(spec_json: &[u8], root: &Path) -> Checked<ResolvedTarget> {
         "accounts",
         "an address is listed twice among the program, dependencies and accounts",
     )?;
+    for address in spec.declaration.iter().flat_map(declarations::dependencies) {
+        if !present.iter().any(|a| *a == address) && !supplied_by_runtime(address) {
+            limitations.push(format!(
+                "The interface names {address}, which is not in the declared setup."
+            ));
+        }
+    }
     let mut missing: BTreeMap<&String, &str> = spec
         .transactions
         .iter()

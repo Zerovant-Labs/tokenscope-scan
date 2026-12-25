@@ -42,6 +42,13 @@ returns one manifest. It runs nothing. [Contract guide](docs/r3/s01.md).
 caller runs. A run reports what happened and gives no verdict. [Setup, example and limits](docs/r3/a1.md)
 and [changes](CHANGELOG.md).
 
+## R3 / Target assessment
+
+`r3::declarations::decode` turns an Anchor or Codama IDL file into a TARGET-1 declaration. What it
+cannot express is listed as omitted with a reason. Native and Pinocchio programs use a manual
+declaration. There is no command yet. [Setup, example and limits](docs/r3/s03.md) and
+[changes](CHANGELOG.md).
+
 ## R3 / Transactions and reference
 
 `r3::hydration::capture` reads named accounts, their owner programs and ProgramData with one
