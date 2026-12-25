@@ -32,6 +32,13 @@ checkout at `target/framework`, including when reusing an existing SBF build.
 Missing or mismatched fixtures fail the tests. The suite uses local inputs or
 mocked RPC and does not need credentials or live RPC access.
 
+## R3 / Local operations
+
+[TARGET-1](contracts/r3/TARGET-1.json) describes a local target: program, executable, source,
+interface, accounts and transactions. `product::target_manifest` checks that they agree and
+returns one manifest. It runs nothing. [Contract guide](docs/r3/s01.md) and
+[changes](CHANGELOG.md).
+
 See the [scanner API and compatibility reference](docs/scanner.md)
 for entry points, output status and support boundaries. See the
 [security policy](SECURITY.md) for disclosure instructions.

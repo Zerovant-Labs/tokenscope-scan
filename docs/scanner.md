@@ -6,6 +6,7 @@
 | [`AccountSource`, `HttpRpc`](../crates/tokenscope-scan/src/rpc.rs) | Read-only account interface and HTTP implementation. Tests can supply a mocked source. |
 | [`ProgramProfile`](../crates/tokenscope-scan/src/lib.rs) | Loaded bytecode metadata, upgrade state, Token-2022 and SPL references, and local SVM load status. |
 | [`AutoscanReport`](../crates/tokenscope-scan/src/autoscan.rs) | Comparison results, applicability evidence, and limits of recognized layouts and IDLs. |
+| [`target_manifest`](../crates/tokenscope-scan/src/product.rs) | Check a local TARGET-1 description and return its manifest, without network access or execution. [Guide](r3/s01.md). |
 
 The scanner recognizes legacy and upgradeable program loaders and loader-v4
 accounts. Program hashes cover the executable bytes with trailing padding
