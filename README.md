@@ -36,8 +36,11 @@ mocked RPC and does not need credentials or live RPC access.
 
 [TARGET-1](contracts/r3/TARGET-1.json) describes a local target: program, executable, source,
 interface, accounts and transactions. `product::target_manifest` checks that they agree and
-returns one manifest. It runs nothing. [Contract guide](docs/r3/s01.md) and
-[changes](CHANGELOG.md).
+returns one manifest. It runs nothing. [Contract guide](docs/r3/s01.md).
+
+`r3::local` turns a resolved target into records for the Framework Mollusk backend, which the
+caller runs. A run reports what happened and gives no verdict. [Setup, example and limits](docs/r3/a1.md)
+and [changes](CHANGELOG.md).
 
 See the [scanner API and compatibility reference](docs/scanner.md)
 for entry points, output status and support boundaries. See the
