@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `r3::hydration`: a bounded capture of finalized accounts (`tokenscope.snapshot.v1`) with its
+  limitations, and the TARGET-1 setup made from it. Existing documents and commands are unchanged.
+  See [the guide](docs/r3/s02.md).
 - Move the Framework pin to `e9dce44` and add `r3::local`, which runs a TARGET-1 target on the
   Mollusk session backend. Existing documents and commands are unchanged. See
   [the guide](docs/r3/a1.md).

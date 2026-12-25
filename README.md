@@ -42,6 +42,13 @@ returns one manifest. It runs nothing. [Contract guide](docs/r3/s01.md).
 caller runs. A run reports what happened and gives no verdict. [Setup, example and limits](docs/r3/a1.md)
 and [changes](CHANGELOG.md).
 
+## R3 / Transactions and reference
+
+`r3::hydration::capture` reads named accounts, their owner programs and ProgramData with one
+read-only finalized RPC method, and records slot, provenance, dependencies and what is missing.
+A capture at one slot can replace the starting state of a TARGET-1 target. There is no command
+yet. [Setup, example and limits](docs/r3/s02.md) and [changes](CHANGELOG.md).
+
 See the [scanner API and compatibility reference](docs/scanner.md)
 for entry points, output status and support boundaries. See the
 [security policy](SECURITY.md) for disclosure instructions.
