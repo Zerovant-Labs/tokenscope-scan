@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Monitor, MonitorError, MonitorEvent, ScanReport, compat, delivery, durable, hex, lifecycle,
-    pilot, provenance, rpc::AccountSource, visible,
+    pilot, provenance, r3::target, rpc::AccountSource, visible,
 };
 
 /// One rendered result.
@@ -187,6 +187,24 @@ pub fn delivery_state_bytes(ledger_json: &[u8]) -> Result<ProductOutput, Product
         schema: durable::DELIVERY_STATE_SCHEMA,
         json: report.to_json(),
         text: report.render(),
+    })
+}
+
+/// Resolve a TARGET-1 spec file and the files it names into a checked manifest. Schema
+/// [`target::MANIFEST_SCHEMA`]. Callers that run the target use [`target::resolve`], which also
+/// returns the bytes.
+pub fn target_manifest(spec: &Path) -> Result<ProductOutput, ProductError> {
+    use target::TargetError::{Malformed, TooLarge, Unreadable};
+    let manifest = target::resolve(spec)
+        .map_err(|e| match e {
+            Malformed(_) | TooLarge(_) | Unreadable(_) => input(e),
+            _ => refused(e),
+        })?
+        .manifest;
+    Ok(ProductOutput {
+        schema: target::MANIFEST_SCHEMA,
+        json: manifest.to_json(),
+        text: manifest.render(),
     })
 }
 

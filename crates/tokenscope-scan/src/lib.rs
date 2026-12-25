@@ -17,6 +17,7 @@ pub mod lifecycle;
 pub mod pilot;
 pub mod product;
 pub mod provenance;
+pub mod r3;
 pub mod rpc;
 
 use serde::{Deserialize, Serialize};

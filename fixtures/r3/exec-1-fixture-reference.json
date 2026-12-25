@@ -1,0 +1,73 @@
+{
+  "source": "tokenscope-framework fixtures/r3/EXEC-1/valid.json, record fixture_synthetic",
+  "source_sha256": "37b1f3898594e428dab8e915f01df6604450b3690953a60715350418a52a4588",
+  "exec_1_sha256": "eaac4ab1b475325f0ac42207335aebe0b6773cc064a3644d335257b4cfebc032",
+  "digest": "f7188137c934ec351cea7f6114865cde6a1e946f6e27f0f409631665abbdfaba",
+  "fixture": {
+    "programs": [
+      {
+        "address": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        "loader": "BPFLoaderUpgradeab1e11111111111111111111111",
+        "executable_sha256": "5fc3a17c4f1e660cfe39cac5f05e1fe6fb170696bc43a9e6fba8f7294c04ef15",
+        "blob": "elf/token2022"
+      },
+      {
+        "address": "2sWhMPFPHhFCwoczFTpAKncGqALUVTptHm6ZNWx3oxT3",
+        "loader": "BPFLoaderUpgradeab1e11111111111111111111111",
+        "executable_sha256": "c863856f73bbaa2b3bec1b5024e02cef2a13d41ce37d9c385298012a69e22672",
+        "blob": "elf/escrow"
+      }
+    ],
+    "accounts": [
+      {
+        "address": "3ny2htV6Vp4ZgDZU7s3egoZRukw5d25zyyBpZswK1b1W",
+        "owner": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+        "lamports": "2039280",
+        "rent_epoch": "18446744073709551615",
+        "executable": false,
+        "data_len": 5,
+        "data_sha256": "e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef",
+        "blob": "sha256:e6f0a1fbb43c89196dcfcbef85908f19ab4c5f7cc4f4c452284697757683d7ef"
+      },
+      {
+        "address": "BfEZnGrERjzvz7kNQstT8VHe2Xgp9NcL9YVMmqP3bhAU",
+        "owner": "11111111111111111111111111111111",
+        "lamports": "10000000000",
+        "rent_epoch": "18446744073709551615",
+        "executable": false,
+        "data_len": 0,
+        "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "blob": null
+      }
+    ],
+    "clock": {
+      "state": "observed",
+      "value": {
+        "slot": "1",
+        "epoch": "0",
+        "unix_timestamp": "1700000000"
+      }
+    },
+    "sysvars": {
+      "state": "observed",
+      "value": [
+        {
+          "address": "SysvarRent111111111111111111111111111111111",
+          "data_sha256": "159c2c35ad56e248b98cd9315aed185272107434b624022d787cc025063447d2"
+        }
+      ]
+    },
+    "slot": {
+      "state": "absent"
+    },
+    "commitment": {
+      "state": "absent"
+    },
+    "missing": [
+      {
+        "address": "EqNAZpE3fTa7zh2m5zEaPm8apyG1cGQhEe8cn15kDcLW",
+        "reason": "Not in the declared fixture."
+      }
+    ]
+  }
+}

@@ -1,0 +1,534 @@
+{
+  "contract": "TARGET-1",
+  "note": "cases: take the named spec of valid.json, apply set (JSON pointer to value) and remove, add files, then resolve it. manifests: the same for the named manifest, read as a saved manifest in canonical form. raw: read text as a spec. Each is refused with error.",
+  "cases": [
+    {
+      "name": "newer_version",
+      "base": "complete",
+      "error": "unsupported_schema",
+      "set": {
+        "/schema_version": 2
+      }
+    },
+    {
+      "name": "other_schema",
+      "base": "complete",
+      "error": "unsupported_schema",
+      "set": {
+        "/schema": "tokenscope.execution.v2"
+      }
+    },
+    {
+      "name": "unknown_field",
+      "base": "complete",
+      "error": "malformed",
+      "set": {
+        "/note": "x"
+      }
+    },
+    {
+      "name": "missing_nullable_field",
+      "base": "complete",
+      "error": "malformed",
+      "remove": [
+        "/artifact"
+      ]
+    },
+    {
+      "name": "float_quantity",
+      "base": "complete",
+      "error": "malformed",
+      "set": {
+        "/accounts/0/lamports": 1.5
+      }
+    },
+    {
+      "name": "integer_quantity",
+      "base": "complete",
+      "error": "malformed",
+      "set": {
+        "/accounts/0/lamports": 5
+      }
+    },
+    {
+      "name": "non_canonical_quantity",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/accounts/0/lamports": "05"
+      }
+    },
+    {
+      "name": "program_id_not_32_bytes",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/program/id": "abc"
+      }
+    },
+    {
+      "name": "artifact_without_loader",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/program/loader": null
+      }
+    },
+    {
+      "name": "native_loader",
+      "base": "complete",
+      "error": "unsupported",
+      "set": {
+        "/program/loader": "NativeLoader1111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "artifact_digest",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/artifact/sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "name": "artifact_is_not_sbf",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/artifact": {
+          "file": "vault.bin",
+          "sha256": "8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45"
+        }
+      }
+    },
+    {
+      "name": "source_digest",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/source/files/1/sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "name": "source_names_another_program",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/program/id": "FqmLGRhNfBAP44SWmfEUR84iGJc1r2NLsZr1YgpRHS2",
+        "/declaration": null,
+        "/transactions": []
+      }
+    },
+    {
+      "name": "source_short_revision",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/source/revision": "0123456"
+      }
+    },
+    {
+      "name": "source_url_credentials",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/source/repository": "https://user:secret@example.invalid/x"
+      }
+    },
+    {
+      "name": "source_files_not_sorted",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/source/files": [
+          {
+            "file": "src/lib.rs",
+            "sha256": "476346ecec6117dc69b0dabed620b5244e0d7fc2a59c5d9f73fd0bc62596136b"
+          },
+          {
+            "file": "Cargo.toml",
+            "sha256": "8a3cd5a81b3f9a621aa493d90c45f42ab571d4e42b8ae5aff351cb0a02d06d82"
+          }
+        ]
+      }
+    },
+    {
+      "name": "interface_of_another_program",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/declaration/program_id": "FqmLGRhNfBAP44SWmfEUR84iGJc1r2NLsZr1YgpRHS2"
+      }
+    },
+    {
+      "name": "path_traversal",
+      "base": "complete",
+      "error": "unsafe_path",
+      "set": {
+        "/artifact/file": "../program.so"
+      }
+    },
+    {
+      "name": "absolute_path",
+      "base": "complete",
+      "error": "unsafe_path",
+      "set": {
+        "/artifact/file": "/program.so"
+      }
+    },
+    {
+      "name": "dot_path",
+      "base": "complete",
+      "error": "unsafe_path",
+      "set": {
+        "/artifact/file": "./program.so"
+      }
+    },
+    {
+      "name": "backslash_path",
+      "base": "complete",
+      "error": "unsafe_path",
+      "set": {
+        "/artifact/file": "src\\lib.rs"
+      }
+    },
+    {
+      "name": "missing_file",
+      "base": "complete",
+      "error": "unreadable",
+      "set": {
+        "/artifact/file": "absent.so"
+      }
+    },
+    {
+      "name": "directory",
+      "base": "complete",
+      "error": "unreadable",
+      "set": {
+        "/artifact/file": "src"
+      }
+    },
+    {
+      "name": "ambiguous_discriminator",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/discriminator_hex": "0101"
+      }
+    },
+    {
+      "name": "equal_discriminator",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/discriminator_hex": "0101010101010101"
+      }
+    },
+    {
+      "name": "empty_discriminator_beside_another",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/discriminator_hex": ""
+      }
+    },
+    {
+      "name": "long_discriminator",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/discriminator_hex": "030303030303030303030303030303030303030303030303030303030303030303"
+      }
+    },
+    {
+      "name": "odd_hex",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/discriminator_hex": "020"
+      }
+    },
+    {
+      "name": "duplicate_instruction_name",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/1/name": "deposit"
+      }
+    },
+    {
+      "name": "unknown_type",
+      "base": "complete",
+      "error": "malformed",
+      "set": {
+        "/declaration/instructions/0/args/0/type": "string"
+      }
+    },
+    {
+      "name": "oversized_argument",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/0/args/0/type": {
+          "bytes": 1300
+        }
+      }
+    },
+    {
+      "name": "empty_byte_array",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/0/args/0/type": {
+          "bytes": 0
+        }
+      }
+    },
+    {
+      "name": "seed_names_nothing",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/0/accounts/1/pda/seeds/1": {
+          "account": "nobody"
+        }
+      }
+    },
+    {
+      "name": "address_and_derivation",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/declaration/instructions/0/accounts/1/address": "11111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "undeclared_instruction",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/instructions/0/data_hex": "ff"
+      }
+    },
+    {
+      "name": "short_data",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/instructions/0/data_hex": "010101010101010105000000000000000901020307"
+      }
+    },
+    {
+      "name": "wrong_derivation",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/instructions/0/data_hex": "01010101010101010500000000000000090102030800"
+      }
+    },
+    {
+      "name": "wrong_fixed_address",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/instructions/0/accounts/2/address": "FqmLGRhNfBAP44SWmfEUR84iGJc1r2NLsZr1YgpRHS2"
+      }
+    },
+    {
+      "name": "too_few_accounts",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "remove": [
+        "/transactions/0/instructions/0/accounts/2"
+      ]
+    },
+    {
+      "name": "missing_writable_role",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/instructions/0/accounts/0/writable": false
+      }
+    },
+    {
+      "name": "signing_intent",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/signers": [
+          "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+        ]
+      }
+    },
+    {
+      "name": "legacy_with_lookup_table",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/lookup_tables": [
+          "FqmLGRhNfBAP44SWmfEUR84iGJc1r2NLsZr1YgpRHS2"
+        ]
+      }
+    },
+    {
+      "name": "no_instructions",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/instructions": []
+      }
+    },
+    {
+      "name": "effect_outside_transaction",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/expect/success/0/address": "11111111111111111111111111111112"
+      }
+    },
+    {
+      "name": "effect_on_read_only_account",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/expect/success": [
+          {
+            "address": "11111111111111111111111111111111",
+            "lamports_delta": "1",
+            "data_changed": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "effect_states_nothing",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/0/expect/success": [
+          {
+            "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+            "lamports_delta": null,
+            "data_changed": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "two_outcomes",
+      "base": "complete",
+      "error": "malformed",
+      "set": {
+        "/transactions/0/expect": {
+          "success": [],
+          "rejection": "x"
+        }
+      }
+    },
+    {
+      "name": "duplicate_transaction_name",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/transactions/1/name": "deposit"
+      }
+    },
+    {
+      "name": "address_listed_twice",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/accounts/1/address": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+      }
+    },
+    {
+      "name": "dependency_is_the_target",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/dependencies/0/id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+      }
+    },
+    {
+      "name": "empty_data_file",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/accounts/0/data": {
+          "file": "empty.bin",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "files": {
+        "empty.bin": ""
+      }
+    }
+  ],
+  "manifests": [
+    {
+      "name": "manifest_fixture_changed",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/fixture/accounts/0/lamports": "1"
+      }
+    },
+    {
+      "name": "manifest_target_changed",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/artifact/size_bytes": 1
+      }
+    },
+    {
+      "name": "manifest_match_changed",
+      "base": "complete",
+      "error": "identity_mismatch",
+      "set": {
+        "/transactions/0/matched/0": "close"
+      }
+    },
+    {
+      "name": "manifest_hostile_text",
+      "base": "complete",
+      "error": "invalid",
+      "set": {
+        "/limitations/0": "\u001b[2J"
+      }
+    },
+    {
+      "name": "manifest_newer_version",
+      "base": "complete",
+      "error": "unsupported_schema",
+      "set": {
+        "/schema_version": 2
+      }
+    },
+    {
+      "name": "manifest_is_a_spec",
+      "base": "complete",
+      "error": "unsupported_schema",
+      "set": {
+        "/schema": "tokenscope.target.v1"
+      }
+    }
+  ],
+  "raw": [
+    {
+      "name": "duplicate_field",
+      "error": "malformed",
+      "text": "{\"accounts\":[{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"data\":{\"file\":\"vault.bin\",\"sha256\":\"8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45\"},\"executable\":false,\"lamports\":\"2039280\",\"owner\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\",\"rent_epoch\":\"18446744073709551615\"},{\"address\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"data\":null,\"executable\":false,\"lamports\":\"10000000000\",\"owner\":\"11111111111111111111111111111111\",\"rent_epoch\":\"18446744073709551615\"}],\"artifact\":{\"file\":\"program.so\",\"sha256\":\"f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786\"},\"capture\":null,\"capture\":null,\"clock\":{\"epoch\":\"0\",\"slot\":\"1\",\"unix_timestamp\":\"1700000000\"},\"declaration\":{\"instructions\":[{\"accounts\":[{\"address\":null,\"name\":\"owner\",\"pda\":null,\"signer\":true,\"writable\":true},{\"address\":null,\"name\":\"vault\",\"pda\":{\"program\":null,\"seeds\":[{\"const\":\"7661756c74\"},{\"account\":\"owner\"},{\"arg\":\"index\"}]},\"signer\":false,\"writable\":true},{\"address\":\"11111111111111111111111111111111\",\"name\":\"system_program\",\"pda\":null,\"signer\":false,\"writable\":false}],\"args\":[{\"name\":\"amount\",\"type\":\"u64\"},{\"name\":\"options\",\"type\":{\"struct\":[{\"name\":\"index\",\"type\":\"u8\"},{\"name\":\"tag\",\"type\":{\"bytes\":3}}]}},{\"name\":\"index\",\"type\":\"u16\"}],\"discriminator_hex\":\"0101010101010101\",\"name\":\"deposit\"},{\"accounts\":[{\"address\":null,\"name\":\"owner\",\"pda\":null,\"signer\":true,\"writable\":false}],\"args\":[],\"discriminator_hex\":\"02\",\"name\":\"close\"}],\"omitted\":[],\"origin\":\"manual\",\"program_id\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"},\"dependencies\":[{\"artifact\":{\"file\":\"dependency.so\",\"sha256\":\"2765d6a9106203fe9387c9ff22746a35285db342879f88729e2c7dc75f547b50\"},\"id\":\"B69sgkbh7sG8ccxRrf4VM8KhxGnzJAVRaFBC1PoPwjC7\",\"loader\":\"BPFLoader2111111111111111111111111111111111\"}],\"program\":{\"cluster\":null,\"id\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\",\"loader\":\"BPFLoaderUpgradeab1e11111111111111111111111\"},\"schema\":\"tokenscope.target.v1\",\"schema_version\":1,\"source\":{\"files\":[{\"file\":\"Cargo.toml\",\"sha256\":\"8a3cd5a81b3f9a621aa493d90c45f42ab571d4e42b8ae5aff351cb0a02d06d82\"},{\"file\":\"src/lib.rs\",\"sha256\":\"476346ecec6117dc69b0dabed620b5244e0d7fc2a59c5d9f73fd0bc62596136b\"}],\"repository\":\"https://example.invalid/vault\",\"revision\":\"0123456789abcdef0123456789abcdef01234567\"},\"target_id\":\"synthetic/vault\",\"transactions\":[{\"expect\":{\"success\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"data_changed\":null,\"lamports_delta\":\"-5\"},{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"data_changed\":true,\"lamports_delta\":\"5\"}]},\"instructions\":[{\"accounts\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"signer\":true,\"writable\":true},{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"signer\":false,\"writable\":true},{\"address\":\"11111111111111111111111111111111\",\"signer\":false,\"writable\":false}],\"data_hex\":\"01010101010101010500000000000000090102030700\",\"program\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"}],\"lookup_tables\":[],\"name\":\"deposit\",\"payer\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"signers\":[\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\"],\"version\":\"legacy\"},{\"expect\":{\"rejection\":\"The owner did not sign.\"},\"instructions\":[{\"accounts\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"signer\":false,\"writable\":false}],\"data_hex\":\"02\",\"program\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"}],\"lookup_tables\":[],\"name\":\"close-unsigned\",\"payer\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"signers\":[\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\"],\"version\":\"legacy\"}]}"
+    },
+    {
+      "name": "trailing_data",
+      "error": "malformed",
+      "text": "{\"accounts\":[{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"data\":{\"file\":\"vault.bin\",\"sha256\":\"8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45\"},\"executable\":false,\"lamports\":\"2039280\",\"owner\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\",\"rent_epoch\":\"18446744073709551615\"},{\"address\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"data\":null,\"executable\":false,\"lamports\":\"10000000000\",\"owner\":\"11111111111111111111111111111111\",\"rent_epoch\":\"18446744073709551615\"}],\"artifact\":{\"file\":\"program.so\",\"sha256\":\"f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786\"},\"capture\":null,\"clock\":{\"epoch\":\"0\",\"slot\":\"1\",\"unix_timestamp\":\"1700000000\"},\"declaration\":{\"instructions\":[{\"accounts\":[{\"address\":null,\"name\":\"owner\",\"pda\":null,\"signer\":true,\"writable\":true},{\"address\":null,\"name\":\"vault\",\"pda\":{\"program\":null,\"seeds\":[{\"const\":\"7661756c74\"},{\"account\":\"owner\"},{\"arg\":\"index\"}]},\"signer\":false,\"writable\":true},{\"address\":\"11111111111111111111111111111111\",\"name\":\"system_program\",\"pda\":null,\"signer\":false,\"writable\":false}],\"args\":[{\"name\":\"amount\",\"type\":\"u64\"},{\"name\":\"options\",\"type\":{\"struct\":[{\"name\":\"index\",\"type\":\"u8\"},{\"name\":\"tag\",\"type\":{\"bytes\":3}}]}},{\"name\":\"index\",\"type\":\"u16\"}],\"discriminator_hex\":\"0101010101010101\",\"name\":\"deposit\"},{\"accounts\":[{\"address\":null,\"name\":\"owner\",\"pda\":null,\"signer\":true,\"writable\":false}],\"args\":[],\"discriminator_hex\":\"02\",\"name\":\"close\"}],\"omitted\":[],\"origin\":\"manual\",\"program_id\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"},\"dependencies\":[{\"artifact\":{\"file\":\"dependency.so\",\"sha256\":\"2765d6a9106203fe9387c9ff22746a35285db342879f88729e2c7dc75f547b50\"},\"id\":\"B69sgkbh7sG8ccxRrf4VM8KhxGnzJAVRaFBC1PoPwjC7\",\"loader\":\"BPFLoader2111111111111111111111111111111111\"}],\"program\":{\"cluster\":null,\"id\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\",\"loader\":\"BPFLoaderUpgradeab1e11111111111111111111111\"},\"schema\":\"tokenscope.target.v1\",\"schema_version\":1,\"source\":{\"files\":[{\"file\":\"Cargo.toml\",\"sha256\":\"8a3cd5a81b3f9a621aa493d90c45f42ab571d4e42b8ae5aff351cb0a02d06d82\"},{\"file\":\"src/lib.rs\",\"sha256\":\"476346ecec6117dc69b0dabed620b5244e0d7fc2a59c5d9f73fd0bc62596136b\"}],\"repository\":\"https://example.invalid/vault\",\"revision\":\"0123456789abcdef0123456789abcdef01234567\"},\"target_id\":\"synthetic/vault\",\"transactions\":[{\"expect\":{\"success\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"data_changed\":null,\"lamports_delta\":\"-5\"},{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"data_changed\":true,\"lamports_delta\":\"5\"}]},\"instructions\":[{\"accounts\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"signer\":true,\"writable\":true},{\"address\":\"CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC\",\"signer\":false,\"writable\":true},{\"address\":\"11111111111111111111111111111111\",\"signer\":false,\"writable\":false}],\"data_hex\":\"01010101010101010500000000000000090102030700\",\"program\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"}],\"lookup_tables\":[],\"name\":\"deposit\",\"payer\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"signers\":[\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\"],\"version\":\"legacy\"},{\"expect\":{\"rejection\":\"The owner did not sign.\"},\"instructions\":[{\"accounts\":[{\"address\":\"8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9\",\"signer\":false,\"writable\":false}],\"data_hex\":\"02\",\"program\":\"BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb\"}],\"lookup_tables\":[],\"name\":\"close-unsigned\",\"payer\":\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\",\"signers\":[\"n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD\"],\"version\":\"legacy\"}]}{}"
+    },
+    {
+      "name": "not_an_object",
+      "error": "malformed",
+      "text": "[]"
+    }
+  ]
+}

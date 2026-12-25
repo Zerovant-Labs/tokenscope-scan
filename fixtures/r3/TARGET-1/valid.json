@@ -1,0 +1,768 @@
+{
+  "contract": "TARGET-1",
+  "note": "Write files (hex) to an empty directory and resolve the canonical JSON of each spec there. The result is the manifest, whose producer can differ. The executables are synthetic headers, not programs.",
+  "files": {
+    "program.so": "7f454c460201010000000000000000000300f700000000000000000000000000000000000000000000000000000000000300000000000000000000000000000070726f6772616d000000000000000000000000000000",
+    "dependency.so": "7f454c460201010000000000000000000300f7000000000000000000000000000000000000000000000000000000000003000000000000000000000000000000646570656e64656e6379000000000000000000000000000000",
+    "src/lib.rs": "2f2f206465636c6172655f6964212822313131313131313131313131313131313131313131313131313131313131313122293b0a6465636c6172655f69642128224246793869417639693852644357365a4e343450466b394b787476347a7250714c7464767462396d6a416d6222293b0a",
+    "Cargo.toml": "5b7061636b6167655d0a",
+    "vault.bin": "0001020304050607"
+  },
+  "cases": {
+    "complete": {
+      "spec": {
+        "schema": "tokenscope.target.v1",
+        "schema_version": 1,
+        "target_id": "synthetic/vault",
+        "program": {
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "cluster": null,
+          "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+        },
+        "artifact": {
+          "file": "program.so",
+          "sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786"
+        },
+        "source": {
+          "repository": "https://example.invalid/vault",
+          "revision": "0123456789abcdef0123456789abcdef01234567",
+          "files": [
+            {
+              "file": "Cargo.toml",
+              "sha256": "8a3cd5a81b3f9a621aa493d90c45f42ab571d4e42b8ae5aff351cb0a02d06d82"
+            },
+            {
+              "file": "src/lib.rs",
+              "sha256": "476346ecec6117dc69b0dabed620b5244e0d7fc2a59c5d9f73fd0bc62596136b"
+            }
+          ]
+        },
+        "declaration": {
+          "program_id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "origin": "manual",
+          "instructions": [
+            {
+              "name": "deposit",
+              "discriminator_hex": "0101010101010101",
+              "args": [
+                {
+                  "name": "amount",
+                  "type": "u64"
+                },
+                {
+                  "name": "options",
+                  "type": {
+                    "struct": [
+                      {
+                        "name": "index",
+                        "type": "u8"
+                      },
+                      {
+                        "name": "tag",
+                        "type": {
+                          "bytes": 3
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "index",
+                  "type": "u16"
+                }
+              ],
+              "accounts": [
+                {
+                  "name": "owner",
+                  "signer": true,
+                  "writable": true,
+                  "address": null,
+                  "pda": null
+                },
+                {
+                  "name": "vault",
+                  "signer": false,
+                  "writable": true,
+                  "address": null,
+                  "pda": {
+                    "program": null,
+                    "seeds": [
+                      {
+                        "const": "7661756c74"
+                      },
+                      {
+                        "account": "owner"
+                      },
+                      {
+                        "arg": "index"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "system_program",
+                  "signer": false,
+                  "writable": false,
+                  "address": "11111111111111111111111111111111",
+                  "pda": null
+                }
+              ]
+            },
+            {
+              "name": "close",
+              "discriminator_hex": "02",
+              "args": [],
+              "accounts": [
+                {
+                  "name": "owner",
+                  "signer": true,
+                  "writable": false,
+                  "address": null,
+                  "pda": null
+                }
+              ]
+            }
+          ],
+          "omitted": []
+        },
+        "dependencies": [
+          {
+            "id": "B69sgkbh7sG8ccxRrf4VM8KhxGnzJAVRaFBC1PoPwjC7",
+            "loader": "BPFLoader2111111111111111111111111111111111",
+            "artifact": {
+              "file": "dependency.so",
+              "sha256": "2765d6a9106203fe9387c9ff22746a35285db342879f88729e2c7dc75f547b50"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+            "owner": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+            "lamports": "2039280",
+            "rent_epoch": "18446744073709551615",
+            "executable": false,
+            "data": {
+              "file": "vault.bin",
+              "sha256": "8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45"
+            }
+          },
+          {
+            "address": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+            "owner": "11111111111111111111111111111111",
+            "lamports": "10000000000",
+            "rent_epoch": "18446744073709551615",
+            "executable": false,
+            "data": null
+          }
+        ],
+        "clock": {
+          "slot": "1",
+          "epoch": "0",
+          "unix_timestamp": "1700000000"
+        },
+        "capture": null,
+        "transactions": [
+          {
+            "name": "deposit",
+            "version": "legacy",
+            "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+            "signers": [
+              "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+              "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+            ],
+            "lookup_tables": [],
+            "instructions": [
+              {
+                "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+                "accounts": [
+                  {
+                    "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                    "signer": true,
+                    "writable": true
+                  },
+                  {
+                    "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                    "signer": false,
+                    "writable": true
+                  },
+                  {
+                    "address": "11111111111111111111111111111111",
+                    "signer": false,
+                    "writable": false
+                  }
+                ],
+                "data_hex": "01010101010101010500000000000000090102030700"
+              }
+            ],
+            "expect": {
+              "success": [
+                {
+                  "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                  "lamports_delta": "-5",
+                  "data_changed": null
+                },
+                {
+                  "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                  "lamports_delta": "5",
+                  "data_changed": true
+                }
+              ]
+            }
+          },
+          {
+            "name": "close-unsigned",
+            "version": "legacy",
+            "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+            "signers": [
+              "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+            ],
+            "lookup_tables": [],
+            "instructions": [
+              {
+                "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+                "accounts": [
+                  {
+                    "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                    "signer": false,
+                    "writable": false
+                  }
+                ],
+                "data_hex": "02"
+              }
+            ],
+            "expect": {
+              "rejection": "The owner did not sign."
+            }
+          }
+        ]
+      },
+      "manifest": {
+        "artifact": {
+          "normalized_sha256": "f5ebe0a35293477e9634045b1b1dad4c89ee66f507449a21415b53b2eb976ff6",
+          "sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+          "size_bytes": 86
+        },
+        "declaration": {
+          "instructions": [
+            {
+              "accounts": [
+                {
+                  "address": null,
+                  "name": "owner",
+                  "pda": null,
+                  "signer": true,
+                  "writable": true
+                },
+                {
+                  "address": null,
+                  "name": "vault",
+                  "pda": {
+                    "program": null,
+                    "seeds": [
+                      {
+                        "const": "7661756c74"
+                      },
+                      {
+                        "account": "owner"
+                      },
+                      {
+                        "arg": "index"
+                      }
+                    ]
+                  },
+                  "signer": false,
+                  "writable": true
+                },
+                {
+                  "address": "11111111111111111111111111111111",
+                  "name": "system_program",
+                  "pda": null,
+                  "signer": false,
+                  "writable": false
+                }
+              ],
+              "args": [
+                {
+                  "name": "amount",
+                  "type": "u64"
+                },
+                {
+                  "name": "options",
+                  "type": {
+                    "struct": [
+                      {
+                        "name": "index",
+                        "type": "u8"
+                      },
+                      {
+                        "name": "tag",
+                        "type": {
+                          "bytes": 3
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "index",
+                  "type": "u16"
+                }
+              ],
+              "discriminator_hex": "0101010101010101",
+              "name": "deposit"
+            },
+            {
+              "accounts": [
+                {
+                  "address": null,
+                  "name": "owner",
+                  "pda": null,
+                  "signer": true,
+                  "writable": false
+                }
+              ],
+              "args": [],
+              "discriminator_hex": "02",
+              "name": "close"
+            }
+          ],
+          "omitted": [],
+          "origin": "manual",
+          "program_id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+        },
+        "fixture": {
+          "accounts": [
+            {
+              "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+              "blob": "sha256:8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45",
+              "data_len": 8,
+              "data_sha256": "8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45",
+              "executable": false,
+              "lamports": "2039280",
+              "owner": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+              "rent_epoch": "18446744073709551615"
+            },
+            {
+              "address": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+              "blob": null,
+              "data_len": 0,
+              "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "executable": false,
+              "lamports": "10000000000",
+              "owner": "11111111111111111111111111111111",
+              "rent_epoch": "18446744073709551615"
+            }
+          ],
+          "clock": {
+            "state": "observed",
+            "value": {
+              "epoch": "0",
+              "slot": "1",
+              "unix_timestamp": "1700000000"
+            }
+          },
+          "commitment": {
+            "state": "absent"
+          },
+          "missing": [
+            {
+              "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+              "reason": "Not in the declared setup."
+            }
+          ],
+          "programs": [
+            {
+              "address": "B69sgkbh7sG8ccxRrf4VM8KhxGnzJAVRaFBC1PoPwjC7",
+              "blob": "sha256:2765d6a9106203fe9387c9ff22746a35285db342879f88729e2c7dc75f547b50",
+              "executable_sha256": "2765d6a9106203fe9387c9ff22746a35285db342879f88729e2c7dc75f547b50",
+              "loader": "BPFLoader2111111111111111111111111111111111"
+            },
+            {
+              "address": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+              "blob": "sha256:f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+              "executable_sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+              "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+            }
+          ],
+          "slot": {
+            "state": "absent"
+          },
+          "sysvars": {
+            "state": "unknown"
+          }
+        },
+        "fixture_sha256": "5e08f13835425837c3383e90d730eb328c27247e540d851b4f38c1626614679b",
+        "input_sha256": "2c4e22e40cd606a1da62150a9b832a9fbd2dfbe13f05908ae90e07256b379049",
+        "limitations": [
+          "The source was not built, so it is not shown to produce the artifact."
+        ],
+        "producer": {
+          "name": "tokenscope-scan",
+          "revision": {
+            "state": "unknown"
+          },
+          "version": "0.1.0"
+        },
+        "program": {
+          "cluster": null,
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+        },
+        "schema": "tokenscope.target-manifest.v1",
+        "schema_version": 1,
+        "source": {
+          "program_id": {
+            "state": "observed",
+            "value": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+          },
+          "repository": "https://example.invalid/vault",
+          "revision": "0123456789abcdef0123456789abcdef01234567",
+          "tree_sha256": "4d25a76f1fb3a0d222008a2f1823b8f6d16233b75ab2506d2de28a339fdfbd12"
+        },
+        "target_id": "synthetic/vault",
+        "target_sha256": "332e1261f713604fdf4600d4b17619cdd6ec1645ea95d5de25866413466a8e1f",
+        "transactions": [
+          {
+            "matched": [
+              "deposit"
+            ],
+            "transaction": {
+              "expect": {
+                "success": [
+                  {
+                    "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                    "data_changed": null,
+                    "lamports_delta": "-5"
+                  },
+                  {
+                    "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                    "data_changed": true,
+                    "lamports_delta": "5"
+                  }
+                ]
+              },
+              "instructions": [
+                {
+                  "accounts": [
+                    {
+                      "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                      "signer": true,
+                      "writable": true
+                    },
+                    {
+                      "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                      "signer": false,
+                      "writable": true
+                    },
+                    {
+                      "address": "11111111111111111111111111111111",
+                      "signer": false,
+                      "writable": false
+                    }
+                  ],
+                  "data_hex": "01010101010101010500000000000000090102030700",
+                  "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+                }
+              ],
+              "lookup_tables": [],
+              "name": "deposit",
+              "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+              "signers": [
+                "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+              ],
+              "version": "legacy"
+            }
+          },
+          {
+            "matched": [
+              null
+            ],
+            "transaction": {
+              "expect": {
+                "rejection": "The owner did not sign."
+              },
+              "instructions": [
+                {
+                  "accounts": [
+                    {
+                      "address": "8hQiFK32CQciRwR6R7o7K6MZ9GjWkaxNVZyKhefu7rb9",
+                      "signer": false,
+                      "writable": false
+                    }
+                  ],
+                  "data_hex": "02",
+                  "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+                }
+              ],
+              "lookup_tables": [],
+              "name": "close-unsigned",
+              "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+              "signers": [
+                "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+              ],
+              "version": "legacy"
+            }
+          }
+        ]
+      }
+    },
+    "program_only": {
+      "spec": {
+        "schema": "tokenscope.target.v1",
+        "schema_version": 1,
+        "target_id": "synthetic/program-only",
+        "program": {
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "cluster": "devnet",
+          "loader": null
+        },
+        "artifact": null,
+        "source": null,
+        "declaration": null,
+        "dependencies": [],
+        "accounts": [],
+        "clock": null,
+        "capture": null,
+        "transactions": []
+      },
+      "manifest": {
+        "artifact": null,
+        "declaration": null,
+        "fixture": {
+          "accounts": [],
+          "clock": {
+            "state": "unknown"
+          },
+          "commitment": {
+            "state": "absent"
+          },
+          "missing": [
+            {
+              "address": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+              "reason": "No executable was given."
+            }
+          ],
+          "programs": [],
+          "slot": {
+            "state": "absent"
+          },
+          "sysvars": {
+            "state": "unknown"
+          }
+        },
+        "fixture_sha256": "a262d6d8b7bf4365af1d04cfb86bb3efa9c18ef2c2c4b8a266f8f946cf3cd58c",
+        "input_sha256": "7abdb1ae0a8a8599b48eb6e7bd866c5fdf6d2127b062d32392fb1c4782d2fbfa",
+        "limitations": [
+          "No executable was given, so the program cannot run.",
+          "No interface was given, so instructions are not matched."
+        ],
+        "producer": {
+          "name": "tokenscope-scan",
+          "revision": {
+            "state": "unknown"
+          },
+          "version": "0.1.0"
+        },
+        "program": {
+          "cluster": "devnet",
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "loader": null
+        },
+        "schema": "tokenscope.target-manifest.v1",
+        "schema_version": 1,
+        "source": null,
+        "target_id": "synthetic/program-only",
+        "target_sha256": "e44419021899899c878c54698470278a2f298caf0f69c89118e9256543799ec3",
+        "transactions": []
+      }
+    },
+    "binary_without_interface": {
+      "spec": {
+        "schema": "tokenscope.target.v1",
+        "schema_version": 1,
+        "target_id": "synthetic/captured-binary",
+        "program": {
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "cluster": "mainnet",
+          "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+        },
+        "artifact": {
+          "file": "program.so",
+          "sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786"
+        },
+        "source": null,
+        "declaration": null,
+        "dependencies": [],
+        "accounts": [
+          {
+            "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+            "owner": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+            "lamports": "2039280",
+            "rent_epoch": "18446744073709551615",
+            "executable": false,
+            "data": {
+              "file": "vault.bin",
+              "sha256": "8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45"
+            }
+          }
+        ],
+        "clock": null,
+        "capture": {
+          "slot": "9007199254740993",
+          "commitment": "finalized"
+        },
+        "transactions": [
+          {
+            "name": "opaque",
+            "version": "v0",
+            "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+            "signers": [
+              "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+            ],
+            "lookup_tables": [
+              "64gmXNZJbGNssEJM4Mu1fqeRbzhGYz31Cs87yZxFN2L7"
+            ],
+            "instructions": [
+              {
+                "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+                "accounts": [
+                  {
+                    "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                    "signer": false,
+                    "writable": true
+                  },
+                  {
+                    "address": "SysvarRent111111111111111111111111111111111",
+                    "signer": false,
+                    "writable": false
+                  }
+                ],
+                "data_hex": ""
+              }
+            ],
+            "expect": {
+              "success": []
+            }
+          }
+        ]
+      },
+      "manifest": {
+        "artifact": {
+          "normalized_sha256": "f5ebe0a35293477e9634045b1b1dad4c89ee66f507449a21415b53b2eb976ff6",
+          "sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+          "size_bytes": 86
+        },
+        "declaration": null,
+        "fixture": {
+          "accounts": [
+            {
+              "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+              "blob": "sha256:8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45",
+              "data_len": 8,
+              "data_sha256": "8a851ff82ee7048ad09ec3847f1ddf44944104d2cbd17ef4e3db22c6785a0d45",
+              "executable": false,
+              "lamports": "2039280",
+              "owner": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+              "rent_epoch": "18446744073709551615"
+            }
+          ],
+          "clock": {
+            "state": "unknown"
+          },
+          "commitment": {
+            "state": "observed",
+            "value": "finalized"
+          },
+          "missing": [
+            {
+              "address": "64gmXNZJbGNssEJM4Mu1fqeRbzhGYz31Cs87yZxFN2L7",
+              "reason": "Not in the declared setup."
+            },
+            {
+              "address": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+              "reason": "Not in the declared setup."
+            }
+          ],
+          "programs": [
+            {
+              "address": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+              "blob": "sha256:f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+              "executable_sha256": "f0fefd0cb6c3df0f5490e7821973d3928582e4e7d46a5fa7c4c22e23e0526786",
+              "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+            }
+          ],
+          "slot": {
+            "state": "observed",
+            "value": "9007199254740993"
+          },
+          "sysvars": {
+            "state": "unknown"
+          }
+        },
+        "fixture_sha256": "beddf7cba51146c38842e8799ac3c01dd9b40b661c2104b74d26914a37fcea85",
+        "input_sha256": "8994b4b676e0fc7f87b84cbcbd3ae145c695947fb8e038493e03a53d9e666676",
+        "limitations": [
+          "No interface was given, so instructions are not matched."
+        ],
+        "producer": {
+          "name": "tokenscope-scan",
+          "revision": {
+            "state": "unknown"
+          },
+          "version": "0.1.0"
+        },
+        "program": {
+          "cluster": "mainnet",
+          "id": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb",
+          "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+        },
+        "schema": "tokenscope.target-manifest.v1",
+        "schema_version": 1,
+        "source": null,
+        "target_id": "synthetic/captured-binary",
+        "target_sha256": "fe119306a0e0d1427b4e6202df1b4400d294a402e017872904dae890aadb25cd",
+        "transactions": [
+          {
+            "matched": [
+              null
+            ],
+            "transaction": {
+              "expect": {
+                "success": []
+              },
+              "instructions": [
+                {
+                  "accounts": [
+                    {
+                      "address": "CJotbK93kHdXB8Pm7wTukZmUTxBXrpuUqp3cgdZgbamC",
+                      "signer": false,
+                      "writable": true
+                    },
+                    {
+                      "address": "SysvarRent111111111111111111111111111111111",
+                      "signer": false,
+                      "writable": false
+                    }
+                  ],
+                  "data_hex": "",
+                  "program": "BFy8iAv9i8RdCW6ZN44PFk9Kxtv4zrPqLtdvtb9mjAmb"
+                }
+              ],
+              "lookup_tables": [
+                "64gmXNZJbGNssEJM4Mu1fqeRbzhGYz31Cs87yZxFN2L7"
+              ],
+              "name": "opaque",
+              "payer": "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD",
+              "signers": [
+                "n44wD8RJqUe9QDq9TfGdkBBhtLmqsMiidRWnsW9zTxD"
+              ],
+              "version": "v0"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

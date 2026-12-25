@@ -1,0 +1,1065 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TARGET-1",
+  "description": "The external description of one Solana target and the normalized manifest that Scan derives from it. The schema states shape. x-rules states the checks that a reader also makes.",
+  "x-limits": {
+    "record_bytes": 1048576,
+    "file_bytes": 10485760,
+    "total_file_bytes": 67108864,
+    "distinct_addresses": 256,
+    "instruction_data_bytes": 1232,
+    "discriminator_bytes": 32
+  },
+  "x-rules": [
+    "JSON is UTF-8 with no duplicate, unknown or missing field and no float. A saved manifest is canonical JSON (sorted keys, no spaces) and one newline.",
+    "Another schema or version is refused, never read as this one.",
+    "A file is a regular file below the target directory, reached without a symbolic link, and has the declared SHA-256.",
+    "An executable is a 64-bit little-endian ELF for machine 247 or 263. An artifact needs a loader.",
+    "Every literal declare_id! in the .rs source files is read. If there is one, at least one must name program.id.",
+    "source.repository holds no credentials. It is never fetched.",
+    "declaration.program_id is program.id. No discriminator equals or starts another one. Names are unique among their siblings.",
+    "An instruction of a transaction expected to succeed and sent to program.id matches one declared instruction: discriminator, exact data length, signer and writable roles, fixed addresses and derivations. Extra trailing accounts become a limitation. With a declared omission, an unknown discriminator becomes a limitation.",
+    "A transaction expected to be rejected may break the interface. Its instruction is then not matched.",
+    "signers is exactly the payer and every signing account, sorted and once. A legacy transaction has no lookup tables.",
+    "An effect names an account of the transaction, states something, and changes only a writable account. Effects are sorted by address.",
+    "The program, dependencies and accounts are distinct addresses. An address that a transaction uses and the setup lacks is listed in fixture.missing, unless the runtime supplies it.",
+    "An anchor_idl or codama_idl origin states which file the declaration was decoded from. A resolver without that decoder refuses it."
+  ],
+  "x-digests": {
+    "framing": "SHA-256 over the domain and the canonical JSON, each preceded by its length as a big-endian u64",
+    "fixture_sha256": "domain tokenscope.execution.v2/fixture, over fixture",
+    "target_sha256": "domain tokenscope.target.v1/target, over an object of program, artifact, source and declaration of the manifest",
+    "input_sha256": "SHA-256 of the exact spec bytes",
+    "tree_sha256": "SHA-256 over path NUL length NUL sha256 LF lines of source.files, in path order"
+  },
+  "x-compatibility": {
+    "contracts": [
+      "EXEC-1 eaac4ab1b475325f0ac42207335aebe0b6773cc064a3644d335257b4cfebc032"
+    ],
+    "change": "Any change of a field, rule or fixture needs a new version. No earlier version exists. SCAN-V1 reports are unchanged.",
+    "fixture": "The fixture, account roles, instructions and commitment have the EXEC-1 form. fixture.programs[].executable_sha256 is the digest of the exact file, artifact.normalized_sha256 equals elf_sha256 of a SCAN-V1 profile."
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Spec"
+    },
+    {
+      "$ref": "#/$defs/Manifest"
+    }
+  ],
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[!-~]{1,128}$",
+      "description": "Opaque name"
+    },
+    "Text": {
+      "type": "string",
+      "pattern": "^[ -~]{1,512}$"
+    },
+    "Digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Key32": {
+      "type": "string",
+      "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+      "description": "Base58 of exactly 32 bytes"
+    },
+    "DecimalU64": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "DecimalI64": {
+      "type": "string",
+      "pattern": "^(0|-?[1-9][0-9]{0,18})$"
+    },
+    "DecimalI128": {
+      "type": "string",
+      "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+    },
+    "HexBytes": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})*$",
+      "maxLength": 2464
+    },
+    "FileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "sha256"
+      ],
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[ -~]{1,512}$",
+          "description": "Relative path below the target directory, / separated, no empty, . or .. part, no \\ or :"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Digest"
+        }
+      }
+    },
+    "Loader": {
+      "enum": [
+        "BPFLoaderUpgradeab1e11111111111111111111111",
+        "BPFLoader2111111111111111111111111111111111",
+        "BPFLoader1111111111111111111111111111111111",
+        "LoaderV411111111111111111111111111111111111"
+      ]
+    },
+    "Program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "cluster",
+        "loader"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Key32"
+        },
+        "cluster": {
+          "enum": [
+            null,
+            "mainnet",
+            "devnet",
+            "testnet"
+          ]
+        },
+        "loader": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Loader"
+            }
+          ]
+        }
+      }
+    },
+    "Source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "revision",
+        "files"
+      ],
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/Text"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileRef"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        }
+      }
+    },
+    "Type": {
+      "oneOf": [
+        {
+          "enum": [
+            "bool",
+            "u8",
+            "u16",
+            "u32",
+            "u64",
+            "u128",
+            "i8",
+            "i16",
+            "i32",
+            "i64",
+            "i128",
+            "pubkey"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bytes"
+          ],
+          "properties": {
+            "bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1232
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "struct"
+          ],
+          "properties": {
+            "struct": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Field"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "$ref": "#/$defs/Type"
+        }
+      }
+    },
+    "Seed": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "const"
+          ],
+          "properties": {
+            "const": {
+              "$ref": "#/$defs/HexBytes"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "account"
+          ],
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "arg"
+          ],
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/Id"
+            }
+          }
+        }
+      ]
+    },
+    "Pda": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program",
+        "seeds"
+      ],
+      "properties": {
+        "program": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Key32"
+            }
+          ]
+        },
+        "seeds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Seed"
+          }
+        }
+      }
+    },
+    "AccountDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "signer",
+        "writable",
+        "address",
+        "pda"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "signer": {
+          "type": "boolean"
+        },
+        "writable": {
+          "type": "boolean"
+        },
+        "address": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Key32"
+            }
+          ]
+        },
+        "pda": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Pda"
+            }
+          ]
+        }
+      }
+    },
+    "InstructionDecl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "discriminator_hex",
+        "args",
+        "accounts"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "discriminator_hex": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2}){0,32}$"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Field"
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountDecl"
+          },
+          "maxItems": 256
+        }
+      }
+    },
+    "Omission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "reason"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "reason": {
+          "$ref": "#/$defs/Text"
+        }
+      }
+    },
+    "Declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "origin",
+        "instructions",
+        "omitted"
+      ],
+      "properties": {
+        "program_id": {
+          "$ref": "#/$defs/Key32"
+        },
+        "origin": {
+          "oneOf": [
+            {
+              "const": "manual"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "anchor_idl"
+              ],
+              "properties": {
+                "anchor_idl": {
+                  "$ref": "#/$defs/FileRef"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "codama_idl"
+              ],
+              "properties": {
+                "codama_idl": {
+                  "$ref": "#/$defs/FileRef"
+                }
+              }
+            }
+          ]
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InstructionDecl"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "omitted": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Omission"
+          },
+          "maxItems": 256
+        }
+      }
+    },
+    "Dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "loader",
+        "artifact"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Key32"
+        },
+        "loader": {
+          "$ref": "#/$defs/Loader"
+        },
+        "artifact": {
+          "$ref": "#/$defs/FileRef"
+        }
+      }
+    },
+    "Account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "owner",
+        "lamports",
+        "rent_epoch",
+        "executable",
+        "data"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Key32"
+        },
+        "owner": {
+          "$ref": "#/$defs/Key32"
+        },
+        "lamports": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "rent_epoch": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "executable": {
+          "type": "boolean"
+        },
+        "data": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ]
+        }
+      }
+    },
+    "Clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "epoch",
+        "unix_timestamp"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "epoch": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "unix_timestamp": {
+          "$ref": "#/$defs/DecimalI64"
+        }
+      }
+    },
+    "Capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "slot",
+        "commitment"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/DecimalU64"
+        },
+        "commitment": {
+          "enum": [
+            "processed",
+            "confirmed",
+            "finalized"
+          ]
+        }
+      }
+    },
+    "AccountRole": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "signer",
+        "writable"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Key32"
+        },
+        "signer": {
+          "type": "boolean"
+        },
+        "writable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program",
+        "accounts",
+        "data_hex"
+      ],
+      "properties": {
+        "program": {
+          "$ref": "#/$defs/Key32"
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AccountRole"
+          },
+          "maxItems": 256
+        },
+        "data_hex": {
+          "$ref": "#/$defs/HexBytes"
+        }
+      }
+    },
+    "Effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "lamports_delta",
+        "data_changed"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/Key32"
+        },
+        "lamports_delta": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/DecimalI128"
+            }
+          ]
+        },
+        "data_changed": {
+          "enum": [
+            null,
+            true,
+            false
+          ]
+        }
+      }
+    },
+    "Transaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "payer",
+        "signers",
+        "lookup_tables",
+        "instructions",
+        "expect"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "enum": [
+            "legacy",
+            "v0"
+          ]
+        },
+        "payer": {
+          "$ref": "#/$defs/Key32"
+        },
+        "signers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Key32"
+          },
+          "minItems": 1
+        },
+        "lookup_tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Key32"
+          },
+          "maxItems": 256
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Instruction"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "expect": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "success"
+              ],
+              "properties": {
+                "success": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Effect"
+                  }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rejection"
+              ],
+              "properties": {
+                "rejection": {
+                  "$ref": "#/$defs/Text"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "target_id",
+        "program",
+        "artifact",
+        "source",
+        "declaration",
+        "dependencies",
+        "accounts",
+        "clock",
+        "capture",
+        "transactions"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.target.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "target_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "program": {
+          "$ref": "#/$defs/Program"
+        },
+        "artifact": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ]
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Source"
+            }
+          ]
+        },
+        "declaration": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Declaration"
+            }
+          ]
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Dependency"
+          },
+          "maxItems": 256
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Account"
+          },
+          "maxItems": 256
+        },
+        "clock": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Clock"
+            }
+          ]
+        },
+        "capture": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Capture"
+            }
+          ]
+        },
+        "transactions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transaction"
+          },
+          "maxItems": 64
+        }
+      }
+    },
+    "Producer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "revision"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Id"
+        },
+        "version": {
+          "$ref": "#/$defs/Id"
+        },
+        "revision": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "value"
+              ],
+              "properties": {
+                "state": {
+                  "const": "observed"
+                },
+                "value": {
+                  "$ref": "#/$defs/Id"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "absent",
+                    "missing",
+                    "unknown",
+                    "redacted",
+                    "unavailable"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ArtifactIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256",
+        "normalized_sha256",
+        "size_bytes"
+      ],
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "normalized_sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 10485760
+        }
+      }
+    },
+    "SourceIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "revision",
+        "tree_sha256",
+        "program_id"
+      ],
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/Text"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "tree_sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "program_id": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "value"
+              ],
+              "properties": {
+                "state": {
+                  "const": "observed"
+                },
+                "value": {
+                  "$ref": "#/$defs/Key32"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "absent",
+                    "missing",
+                    "unknown",
+                    "redacted",
+                    "unavailable"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Manifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "schema_version",
+        "producer",
+        "target_id",
+        "target_sha256",
+        "input_sha256",
+        "program",
+        "artifact",
+        "source",
+        "declaration",
+        "transactions",
+        "fixture",
+        "fixture_sha256",
+        "limitations"
+      ],
+      "properties": {
+        "schema": {
+          "const": "tokenscope.target-manifest.v1"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "producer": {
+          "$ref": "#/$defs/Producer"
+        },
+        "target_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "target_sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "input_sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "program": {
+          "$ref": "#/$defs/Program"
+        },
+        "artifact": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/ArtifactIdentity"
+            }
+          ]
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/SourceIdentity"
+            }
+          ]
+        },
+        "declaration": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Declaration"
+            }
+          ]
+        },
+        "transactions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "transaction",
+              "matched"
+            ],
+            "properties": {
+              "transaction": {
+                "$ref": "#/$defs/Transaction"
+              },
+              "matched": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/Id"
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "maxItems": 256
+              }
+            }
+          },
+          "maxItems": 64
+        },
+        "fixture": {
+          "type": "object",
+          "description": "EXEC-1 #/$defs/Fixture"
+        },
+        "fixture_sha256": {
+          "$ref": "#/$defs/Digest"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Text"
+          }
+        }
+      }
+    }
+  }
+}

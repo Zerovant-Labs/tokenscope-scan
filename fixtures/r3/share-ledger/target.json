@@ -1,0 +1,236 @@
+{
+  "schema": "tokenscope.target.v1",
+  "schema_version": 1,
+  "target_id": "tokenscope/share-ledger",
+  "program": {
+    "id": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+    "cluster": null,
+    "loader": "BPFLoaderUpgradeab1e11111111111111111111111"
+  },
+  "artifact": {
+    "file": "demo_share_ledger_corrected.so",
+    "sha256": "13d01bbaf625c734e2a3b3e04d2934c3d4918b3ce15c5a063fe13cf752d8f75a"
+  },
+  "source": {
+    "repository": "https://github.com/Zerovant-Labs/tokenscope-framework",
+    "revision": "6bebbbe66237f4e060e849f9aefde1b90339fa49",
+    "files": [
+      {
+        "file": "src/lib.rs",
+        "sha256": "ca2ab339f674345d6bb517e883580b0320551d6c2a96a7fb2ad220970d6420e5"
+      }
+    ]
+  },
+  "declaration": {
+    "program_id": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+    "origin": "manual",
+    "instructions": [
+      {
+        "name": "record_plain",
+        "discriminator_hex": "00",
+        "args": [
+          {
+            "name": "amount",
+            "type": "u8"
+          }
+        ],
+        "accounts": [
+          {
+            "name": "issued",
+            "signer": false,
+            "writable": true,
+            "address": null,
+            "pda": null
+          },
+          {
+            "name": "reported",
+            "signer": false,
+            "writable": true,
+            "address": null,
+            "pda": null
+          }
+        ]
+      },
+      {
+        "name": "record_adjusted",
+        "discriminator_hex": "01",
+        "args": [
+          {
+            "name": "amount",
+            "type": "u8"
+          }
+        ],
+        "accounts": [
+          {
+            "name": "issued",
+            "signer": false,
+            "writable": true,
+            "address": null,
+            "pda": null
+          },
+          {
+            "name": "reported",
+            "signer": false,
+            "writable": true,
+            "address": null,
+            "pda": null
+          }
+        ]
+      }
+    ],
+    "omitted": []
+  },
+  "dependencies": [],
+  "accounts": [
+    {
+      "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+      "owner": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+      "lamports": "946560",
+      "rent_epoch": "18446744073709551615",
+      "executable": false,
+      "data": {
+        "file": "counter.bin",
+        "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+      }
+    },
+    {
+      "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+      "owner": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+      "lamports": "946560",
+      "rent_epoch": "18446744073709551615",
+      "executable": false,
+      "data": {
+        "file": "counter.bin",
+        "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+      }
+    },
+    {
+      "address": "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT",
+      "owner": "11111111111111111111111111111111",
+      "lamports": "1000000000",
+      "rent_epoch": "18446744073709551615",
+      "executable": false,
+      "data": null
+    }
+  ],
+  "clock": {
+    "slot": "1",
+    "epoch": "0",
+    "unix_timestamp": "1700000000"
+  },
+  "capture": null,
+  "transactions": [
+    {
+      "name": "plain",
+      "version": "legacy",
+      "payer": "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT",
+      "signers": [
+        "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT"
+      ],
+      "lookup_tables": [],
+      "instructions": [
+        {
+          "program": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+          "accounts": [
+            {
+              "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+              "signer": false,
+              "writable": true
+            }
+          ],
+          "data_hex": "0005"
+        }
+      ],
+      "expect": {
+        "success": [
+          {
+            "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+            "lamports_delta": "0",
+            "data_changed": true
+          },
+          {
+            "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+            "lamports_delta": "0",
+            "data_changed": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "adjusted",
+      "version": "legacy",
+      "payer": "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT",
+      "signers": [
+        "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT"
+      ],
+      "lookup_tables": [],
+      "instructions": [
+        {
+          "program": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+          "accounts": [
+            {
+              "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+              "signer": false,
+              "writable": true
+            }
+          ],
+          "data_hex": "0105"
+        }
+      ],
+      "expect": {
+        "success": [
+          {
+            "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+            "lamports_delta": "0",
+            "data_changed": true
+          },
+          {
+            "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+            "lamports_delta": "0",
+            "data_changed": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "zero-amount",
+      "version": "legacy",
+      "payer": "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT",
+      "signers": [
+        "B8KqSwiRziHxSD8gweNyKmny5tuanagD1ogEfFu1BnPT"
+      ],
+      "lookup_tables": [],
+      "instructions": [
+        {
+          "program": "Bwc4q5v4HfYkA27FbWZBXNdGy2Gn9ud3ShWab8gRHZgd",
+          "accounts": [
+            {
+              "address": "BSHmgHGVyGCrHKQF34PKFJRGpFT7Act6H7A8hgAXd53d",
+              "signer": false,
+              "writable": true
+            },
+            {
+              "address": "2JnUEpcJvaFg6r6vmR4SKiuYTU2i9nD1GnWQzgnZQsAt",
+              "signer": false,
+              "writable": true
+            }
+          ],
+          "data_hex": "0000"
+        }
+      ],
+      "expect": {
+        "rejection": "The program accepts amounts from 1 to 16."
+      }
+    }
+  ]
+}
